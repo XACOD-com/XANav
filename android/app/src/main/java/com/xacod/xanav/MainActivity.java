@@ -1,0 +1,386 @@
+package com.xacod.xanav;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Base64;
+import android.view.View;
+import android.view.WindowManager;
+import android.content.pm.PackageInfo;
+import android.webkit.ConsoleMessage;
+import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * XANav: full-screen landscape navigation for the car head unit.
+ * The UI is the bundled web app (assets/web), served from a private https origin so it works offline.
+ * The head unit's GPS is read natively and pushed into the page; map tiles are cached on disk.
+ */
+public class MainActivity extends Activity {
+    static final String HOST = "appassets.androidplatform.net";
+    static final String START_URL = "https://" + HOST + "/web/index.html";
+    private static final int REQ_LOCATION = 7;
+
+    private WebView web;
+    private LocationManager lm;
+    private TileCache tiles;
+    private Updater updater;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean pageReady = false, appStarted = false;
+    private final java.util.ArrayDeque<String> recentLog = new java.util.ArrayDeque<>();
+    private MediaSessionManager msm;
+    private MediaController current;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        tiles = new TileCache(this);
+        updater = new Updater(this, this::js);
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.WHITE);              // same white as the launch screen: no flash
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setGeolocationEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setTextZoom(100);                                // ignore the unit's font-size setting
+        if (Build.VERSION.SDK_INT >= 23) s.setOffscreenPreRaster(true);
+        WebView.setWebContentsDebuggingEnabled(true);      // chrome://inspect from a laptop if needed
+
+        web.addJavascriptInterface(new Bridge(), "XANavAndroid");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback cb) {
+                cb.invoke(origin, true, false);
+            }
+            @Override public boolean onConsoleMessage(ConsoleMessage m) {
+                log(m.messageLevel() + " " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+                return true;
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                String host = req.getUrl().getHost();
+                if (HOST.equals(host)) return asset(req.getUrl().getPath());
+                if (TileCache.handles(host)) return tiles.get(req.getUrl().toString());
+                return null;                                // search, routing, weather: straight to the internet
+            }
+            @Override public void onReceivedError(WebView v, android.webkit.WebResourceRequest r, android.webkit.WebResourceError e) {
+                if (Build.VERSION.SDK_INT >= 23) log("load error " + r.getUrl() + " " + e.getDescription());
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                log("page finished " + url);
+                pageReady = true;
+                startGps();
+                ui.postDelayed(MainActivity.this::startMedia, 4000);
+            }
+        });
+        setContentView(web);
+        hideSystemBars();
+        web.loadUrl(START_URL);
+        askLocationPermission();
+        log("start: Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), " + webViewVersion() + ", " + Build.MANUFACTURER + " " + Build.MODEL);
+        ui.postDelayed(this::watchdog, 30000);
+    }
+
+    // ---------------------------------------------------------------- start-up watchdog + log
+    private String webViewVersion() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) { PackageInfo p = WebView.getCurrentWebViewPackage(); if (p != null) return "WebView " + p.packageName + " " + p.versionName; }
+            return "WebView " + new WebView(this).getSettings().getUserAgentString().replaceAll(".*Chrome/([\\d.]+).*", "$1");
+        } catch (Exception e) { return "WebView ?"; }
+    }
+
+    private void watchdog() {
+        if (appStarted || isFinishing()) return;
+        StringBuilder b = new StringBuilder();
+        b.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
+         .append(webViewVersion()).append("\n").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n\n")
+         .append(pageReady ? "Page loaded, map did not start.\n" : "Page did not load.\n");
+        for (String l : recentLog) b.append("• ").append(l.length() > 160 ? l.substring(0, 160) : l).append("\n");
+        new AlertDialog.Builder(this).setTitle("XANav is taking too long")
+                .setMessage(b.toString() + "\nPlease send a photo of this screen.")
+                .setPositiveButton("Reload", (d, w) -> web.reload())
+                .setNegativeButton("Wait", null).show();
+    }
+
+    private synchronized void log(String line) {
+        recentLog.addLast(line); while (recentLog.size() > 12) recentLog.removeFirst();
+        try {
+            File dir = getExternalFilesDir(null); if (dir == null) return;
+            File f = new File(dir, "xanav-log.txt");
+            if (f.length() > 300_000) f.delete();
+            try (FileWriter w = new FileWriter(f, true)) { w.write(new java.util.Date() + "  " + line + "\n"); }
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------------------------------------------------------- local web app
+    private WebResourceResponse asset(String path) {
+        if (path == null || path.equals("/")) path = "/web/index.html";
+        try {
+            InputStream in = getAssets().open(path.substring(1));
+            WebResourceResponse r = new WebResourceResponse(mime(path), mime(path).startsWith("text") || path.endsWith(".js") ? "utf-8" : null, in);
+            Map<String, String> h = new HashMap<>();
+            h.put("Access-Control-Allow-Origin", "*");
+            h.put("Cache-Control", "no-cache");
+            r.setResponseHeaders(h);
+            return r;
+        } catch (Exception e) {
+            return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+        }
+    }
+
+    static String mime(String p) {
+        p = p.toLowerCase();
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".glb")) return "model/gltf-binary";
+        if (p.endsWith(".pbf")) return "application/x-protobuf";
+        if (p.endsWith(".woff2")) return "font/woff2";
+        return "application/octet-stream";
+    }
+
+    // ---------------------------------------------------------------- full screen
+    private void hideSystemBars() {
+        web.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    // ---------------------------------------------------------------- GPS (head unit chip)
+    private void askLocationPermission() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        super.onRequestPermissionsResult(code, p, r);
+        if (code == REQ_LOCATION) startGps();
+    }
+
+    private final LocationListener gpsListener = new LocationListener() {
+        @Override public void onLocationChanged(Location l) { pushFix(l); }
+        @Override public void onStatusChanged(String p, int s, Bundle b) {}
+        @Override public void onProviderEnabled(String p) {}
+        @Override public void onProviderDisabled(String p) { js("window.nativeGpsState&&nativeGpsState('off')"); }
+    };
+    private long lastGpsFix = 0;
+
+    private void startGps() {
+        if (!pageReady) return;
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            js("window.nativeGpsState&&nativeGpsState('denied')");
+            return;
+        }
+        try {
+            if (lm == null) lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            lm.removeUpdates(gpsListener);
+            if (lm.getAllProviders().contains(LocationManager.GPS_PROVIDER))
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, gpsListener, Looper.getMainLooper());
+            if (lm.getAllProviders().contains(LocationManager.NETWORK_PROVIDER))
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000, 0, networkListener, Looper.getMainLooper());
+            Location last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            if (last == null && lm.getAllProviders().contains(LocationManager.NETWORK_PROVIDER))
+                last = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            if (last != null) pushFix(last);
+        } catch (SecurityException ignored) { }
+    }
+
+    // network location only fills in until the GPS chip has a fix
+    private final LocationListener networkListener = new LocationListener() {
+        @Override public void onLocationChanged(Location l) { if (System.currentTimeMillis() - lastGpsFix > 10000) pushFix(l); }
+        @Override public void onStatusChanged(String p, int s, Bundle b) {}
+        @Override public void onProviderEnabled(String p) {}
+        @Override public void onProviderDisabled(String p) {}
+    };
+
+    private void pushFix(Location l) {
+        if (LocationManager.GPS_PROVIDER.equals(l.getProvider())) lastGpsFix = System.currentTimeMillis();
+        js("window.nativeFix&&nativeFix(" + l.getLatitude() + "," + l.getLongitude() + "," + (l.hasAccuracy() ? l.getAccuracy() : 50)
+                + "," + (l.hasSpeed() ? l.getSpeed() : -1) + "," + (l.hasBearing() ? l.getBearing() : -1) + ")");
+    }
+
+    // ---------------------------------------------------------------- Now playing (BT Music, Spotify, ...)
+    private boolean mediaAccessGranted() {
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        return flat != null && flat.contains(getPackageName());
+    }
+
+    private void startMedia() {
+        if (Build.VERSION.SDK_INT < 21) return;
+        if (!mediaAccessGranted()) { js("window.setNowPlaying&&setNowPlaying({})"); askMediaAccessOnce(); return; }
+        try {
+            msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+            ComponentName me = new ComponentName(this, MediaListener.class);
+            msm.addOnActiveSessionsChangedListener(this::onSessions, me, ui);
+            onSessions(msm.getActiveSessions(me));
+        } catch (SecurityException e) { js("window.setNowPlaying&&setNowPlaying({})"); }
+    }
+
+    private void askMediaAccessOnce() {
+        SharedPreferences sp = getSharedPreferences("xanav", MODE_PRIVATE);
+        if (sp.getBoolean("askedMedia", false)) return;
+        sp.edit().putBoolean("askedMedia", true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("Show the music you play?")
+                .setMessage("XANav can show the song playing in BT Music, Spotify or any player, with its cover and controls. Turn on \"XANav\" on the next screen.")
+                .setPositiveButton("Open settings", (d, w) -> openMediaSettings())
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    void openMediaSettings() {
+        try { startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); }
+        catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+    }
+
+    private final MediaController.Callback mediaCb = new MediaController.Callback() {
+        @Override public void onMetadataChanged(MediaMetadata m) { pushMedia(); }
+        @Override public void onPlaybackStateChanged(PlaybackState s) { pushMedia(); }
+        @Override public void onSessionDestroyed() { current = null; pushMedia(); }
+    };
+
+    private void onSessions(List<MediaController> list) {
+        MediaController pick = null;
+        if (list != null) {
+            for (MediaController c : list) {          // prefer the one that is playing
+                PlaybackState st = c.getPlaybackState();
+                if (st != null && st.getState() == PlaybackState.STATE_PLAYING) { pick = c; break; }
+            }
+            if (pick == null && !list.isEmpty()) pick = list.get(0);
+        }
+        if (current != null) current.unregisterCallback(mediaCb);
+        current = pick;
+        if (current != null) current.registerCallback(mediaCb, ui);
+        pushMedia();
+    }
+
+    private String lastArtKey = null, lastArtData = null;
+
+    private void pushMedia() {
+        try {
+            MediaMetadata m = current == null ? null : current.getMetadata();
+            if (m == null) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
+            String title = m.getString(MediaMetadata.METADATA_KEY_TITLE);
+            String artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST);
+            if (artist == null) artist = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+            if (title == null || title.isEmpty()) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
+            String source;
+            try {
+                PackageManager pm = getPackageManager();
+                source = pm.getApplicationLabel(pm.getApplicationInfo(current.getPackageName(), 0)).toString();
+            } catch (Exception e) { source = "Bluetooth"; }
+            Bitmap art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            String key = title + "|" + artist;
+            if (art != null && !key.equals(lastArtKey)) {
+                Bitmap small = Bitmap.createScaledBitmap(art, 320, Math.max(1, 320 * art.getHeight() / art.getWidth()), true);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                small.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                lastArtData = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                lastArtKey = key;
+            } else if (art == null) { lastArtData = null; lastArtKey = key; }
+            JSONObject o = new JSONObject();
+            o.put("title", title);
+            if (artist != null) o.put("artist", artist);
+            o.put("source", source);
+            if (lastArtData != null) o.put("art", lastArtData);
+            PlaybackState st = current.getPlaybackState();
+            boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+            js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(" + playing + ")");
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------------------------------------------------------- page <-> Android
+    private void js(String code) {
+        ui.post(() -> { if (web != null) web.evaluateJavascript(code, null); });
+    }
+
+    class Bridge {
+        @JavascriptInterface public boolean isApp() { return true; }
+        @JavascriptInterface public void started() { appStarted = true; log("app started"); ui.postDelayed(updater::check, 5000); }
+        @JavascriptInterface public void installUpdate() { updater.install(); }
+        @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
+        @JavascriptInterface public void media(String action) {
+            ui.post(() -> {
+                if (current == null) return;
+                MediaController.TransportControls t = current.getTransportControls();
+                switch (action) {
+                    case "play": t.play(); break;
+                    case "pause": t.pause(); break;
+                    case "next": t.skipToNext(); break;
+                    case "previous": t.skipToPrevious(); break;
+                }
+            });
+        }
+        @JavascriptInterface public void openMediaAccess() { ui.post(MainActivity.this::openMediaSettings); }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        hideSystemBars();
+        if (pageReady) { startGps(); if (msm == null && mediaAccessGranted()) startMedia(); }
+        if (appStarted) updater.check();      // coming back to the app: look for a new version again
+    }
+
+    @Override protected void onDestroy() {
+        if (lm != null) { lm.removeUpdates(gpsListener); lm.removeUpdates(networkListener); }
+        if (current != null) current.unregisterCallback(mediaCb);
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+}

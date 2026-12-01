@@ -1,0 +1,1499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>
+  window.__xErr = [];
+  window.onerror = function (m, src, line) { window.__xErr.push(m + ' (' + String(src || '').split('/').pop() + ':' + line + ')'); };
+  window.addEventListener('unhandledrejection', function (e) { window.__xErr.push('promise: ' + (e.reason && (e.reason.message || e.reason))); });
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>XANav</title>
+<link href="vendor/maplibre-gl.css" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@500;700;800&display=swap" rel="stylesheet">
+<script src="polyfills.js"></script>
+<script src="vendor/maplibre-gl.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/three.module.js",
+  "three/addons/": "./vendor/three/addons/"
+} }
+</script>
+<style>
+  /* Sizes use vh so the layout scales with the screen (built for 9–10 inch, 1024×600 / 1280×720) */
+  :root {
+    --bg: #e9ebef; --panel: #f6f7f9; --card: rgba(255,255,255,0.96); --text: #15181d; --muted: #6b7380;
+    --line: rgba(0,0,0,0.08); --accent: #3e6ae1; --green: #19a463; --red: #e0383e; --shadow: 0 0.8vh 3vh rgba(0,0,0,.18);
+    --gear-on: #15181d;
+  }
+  body.night {
+    --bg: #0c0d10; --panel: #15171b; --card: rgba(28,30,35,0.96); --text: #f2f4f7; --muted: #8b93a1;
+    --line: rgba(255,255,255,0.08); --shadow: 0 0.8vh 3vh rgba(0,0,0,.55); --gear-on: #ffffff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; user-select: none; -webkit-user-select: none; }
+  button { font-family: inherit; color: inherit; }
+
+  #app { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr 12vh; }
+
+  /* ---------- Speed card ---------- */
+  #speedCard { position: absolute; left: 2.4vh; bottom: 2.4vh; width: 27vh; height: 27vh; border-radius: 50%;
+    background: var(--card); box-shadow: var(--shadow); z-index: 2; }
+  #gauge { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #gTrack { stroke: var(--line); }
+  #needle { transform-box: view-box; transform-origin: 100px 100px; transition: transform .35s cubic-bezier(.3,.7,.4,1); filter: drop-shadow(0 0 2px rgba(255,74,28,.6)); }
+  #hub { fill: var(--text); stroke: #ff4a1c; stroke-width: 2.5; }
+  #speedVal.over { color: var(--red); }
+  #gFill { stroke: var(--accent); opacity: .85; transition: stroke-dashoffset .35s ease-out, stroke .3s; }
+  #gFill.fast { stroke: var(--red); }
+  #gTicks line { stroke: var(--muted); stroke-linecap: round; }
+  #gTicks text { fill: var(--muted); font-size: 11px; font-weight: 600; text-anchor: middle; dominant-baseline: middle; font-family: system-ui, sans-serif; }
+  #speedVal { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-58%); text-align: center; font-size: 9vh; font-weight: 800; line-height: 1; letter-spacing: -0.3vh; }
+  #speedUnit { position: absolute; left: 0; right: 0; top: 64%; text-align: center; font-size: 2.2vh; color: var(--muted); }
+  #gpsLine { position: absolute; left: 0; right: 0; bottom: 2.5%; display: flex; align-items: center; justify-content: center; gap: 0.8vh; font-size: 1.4vh; color: var(--muted); }
+  #gpsDot { width: 1.2vh; height: 1.2vh; border-radius: 50%; background: var(--red); }
+  #gpsDot.ok { background: var(--green); }
+
+
+  /* ---------- Iranian plate ---------- */
+  .plate { margin: 1.2vh auto 0; height: 6.4vh; width: 30vh; display: flex; direction: ltr; border-radius: 0.8vh;
+    background: #fff; border: 0.35vh solid #111; overflow: hidden; box-shadow: 0 0.4vh 1.2vh rgba(0,0,0,.25);
+    font-family: Vazirmatn, system-ui, sans-serif; color: #111; }
+  .pl-flag { width: 4.6vh; background: #0b3fa8; color: #fff; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 0.5vh; font-family: system-ui, sans-serif; font-size: 0.95vh; font-weight: 700; line-height: 1.1; text-align: center; }
+  .pl-flag .flag { width: 2.8vh; height: 1.9vh; display: flex; flex-direction: column; border: 0.1vh solid rgba(255,255,255,.6); }
+  .pl-flag .flag i { flex: 1; } .pl-flag .g { background: #239f40; } .pl-flag .w { background: #fff; } .pl-flag .r { background: #da0000; }
+  .pl-main { flex: 1; display: flex; align-items: center; justify-content: space-evenly; font-size: 4.4vh; font-weight: 800; line-height: 1; padding-top: 0.4vh; }
+  .pl-main .letter { font-size: 3.8vh; font-weight: 700; }
+  .pl-region { width: 6.4vh; border-left: 0.3vh solid #111; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; line-height: 1; }
+  .pl-region small { font-size: 1.5vh; font-weight: 700; }
+  .pl-region b { font-size: 3.4vh; font-weight: 800; margin-top: 0.2vh; }
+
+  /* ---------- Right: map ---------- */
+  #mapWrap { grid-row: 1; grid-column: 1; position: relative; overflow: hidden; }
+  #map { position: absolute; inset: 0; }
+
+  #turn { position: absolute; top: 2.4vh; left: 2.4vh; width: min(58%, 62vh); background: var(--card);
+    border-radius: 2.6vh; box-shadow: var(--shadow); padding: 2.2vh 2.6vh; display: none; gap: 2.4vh; align-items: center; }
+  #turn svg { width: 10vh; height: 10vh; flex: none; }
+  #turnDist { font-size: 6.4vh; font-weight: 700; line-height: 1; }
+  #turnBody { min-width: 0; flex: 1; }
+  #turnTop { display: flex; align-items: baseline; gap: 1.4vh; white-space: nowrap; }
+  #turnText { font-size: 2.6vh; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  #turnStreet { font-family: Vazirmatn, system-ui, sans-serif; font-size: 4vh; font-weight: 800; margin-top: 0.6vh; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #turnStreet:empty { display: none; }
+  #turnDest { font-family: Vazirmatn, system-ui, sans-serif; font-size: 2.1vh; color: var(--muted); margin-top: 0.8vh; padding-top: 0.8vh;
+    border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #turnDest:empty { display: none; }
+  #then { position: absolute; top: 25vh; left: 2.4vh; background: var(--card); border-radius: 1.8vh; padding: 1.2vh 2vh;
+    font-size: 2.5vh; color: var(--muted); display: none; box-shadow: var(--shadow); }
+
+  #signals { position: absolute; bottom: 6vh; left: 50%; transform: translateX(-50%); display: flex; gap: 34vh; z-index: 2; pointer-events: none; }
+  #signals svg { width: 8vh; height: 8vh; fill: var(--muted); opacity: 0; transition: opacity .08s; }
+  #signals svg.on { fill: #22c55e; opacity: 1; filter: drop-shadow(0 0 1vh rgba(34,197,94,.8)); }
+  #music { position: absolute; top: 2.4vh; right: 14vh; width: 37vh; background: rgba(20,18,26,.94); color: #f4f2f8; border-radius: 2.8vh; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; align-items: stretch; padding: 1.6vh 1.8vh 1.4vh; gap: 1vh; z-index: 3; overflow: hidden; isolation: isolate; }
+  #mBlur { position: absolute; inset: -20%; background-size: cover; background-position: center; filter: blur(4vh) saturate(1.5); opacity: .55; z-index: -1; }
+  #mArt { position: relative; width: 100%; align-self: stretch; aspect-ratio: 5 / 4; border-radius: 1.8vh; background: linear-gradient(135deg, #6d5dfc, #e05297) center / cover;
+    box-shadow: 0 0.6vh 2vh rgba(0,0,0,.3); color: #fff; font-size: 9vh; display: flex; align-items: center; justify-content: center; }
+  #mText { text-align: center; font-family: Vazirmatn, system-ui, sans-serif; min-width: 0; }
+  .mLine { overflow: hidden; white-space: nowrap; }
+  .mLine span { display: inline-block; white-space: nowrap; padding: 0 3px; }
+  .mLine.scroll span { animation: mq var(--dur, 8s) ease-in-out infinite alternate; }
+  @keyframes mq { 0%, 12% { transform: translateX(0); } 88%, 100% { transform: translateX(var(--shift)); } }
+  #mTitle { font-size: 3.2vh; font-weight: 800; }
+  #mArtist { font-size: 2.4vh; color: rgba(244,242,248,.62); }
+  #mArtistBox { margin-top: 0.3vh; }
+  #mSrcRow { display: flex; align-items: center; justify-content: center; gap: 1.2vh; margin-top: 0.9vh; }
+  #mSource { margin-top: 0 !important; }
+  #ring { position: absolute; top: 7%; height: 86%; left: 50%; width: 23vh; margin-left: -11.5vh; display: none; pointer-events: none; }
+  #mArt.nocover #ring { display: block; }
+  #ring .rb { fill: #1f7a4a; transform-box: fill-box; transform-origin: 50% 100%; transform: scaleY(.25); }
+  #eq i { width: 0.55vh; height: 100%; border-radius: 0.3vh; background: #1db954; transform-origin: bottom; animation: eq 0.9s ease-in-out infinite; }
+  #eq i:nth-child(2) { animation-delay: -.3s; } #eq i:nth-child(3) { animation-delay: -.6s; } #eq i:nth-child(4) { animation-delay: -.15s; } #eq i:nth-child(5) { animation-delay: -.45s; }
+  @keyframes eq { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
+  #vinyl { position: absolute; top: 7%; height: 86%; left: 50%; width: 23vh; margin-left: -11.5vh; transform-origin: center; display: none; animation: spin 2.6s linear infinite; filter: drop-shadow(0 0.6vh 1.2vh rgba(0,0,0,.45)); }
+  #mArt.nocover { background: radial-gradient(circle at 30% 25%, #3a3550, #16141f); }
+  #mArt.nocover #vinyl { display: block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #music.paused #vinyl { animation-play-state: paused; }
+  #mSource { display: inline-block; font-size: 1.8vh; font-weight: 700; margin-top: 0.8vh; padding: 0.3vh 1.2vh; border-radius: 1vh; background: var(--line); color: var(--muted); }
+  #mSource.spotify { background: #1db954; color: #fff; }
+  #mCtrl { display: flex; align-items: center; justify-content: center; gap: 3vh; padding: 0; }
+  .mBtn { width: 8vh; height: 8vh; border: none; background: rgba(255,255,255,.1); color: #f4f2f8; border-radius: 50%; transition: transform .12s, background .2s; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .mBtn svg { width: 4vh; height: 4vh; }
+  .mBtn.main { width: 10vh; height: 10vh; background: #f4f2f8; color: #141218; box-shadow: 0 0.6vh 1.6vh rgba(0,0,0,.25); }
+  .mBtn.main svg { width: 4.8vh; height: 4.8vh; }
+  .mBtn:active { transform: scale(.94); }
+  #limit { position: absolute; left: 31vh; bottom: 3vh; width: 11vh; height: 11vh; border-radius: 50%; background: #fff;
+    border: 1.3vh solid #d7201f; display: none; align-items: center; justify-content: center; box-shadow: var(--shadow); z-index: 2; }
+  #limitVal { font-size: 4.4vh; font-weight: 800; color: #111; letter-spacing: -0.2vh; }
+  #limit.est { opacity: 0.8; }
+  #limit.est::after { content: '≈'; position: absolute; bottom: -3.4vh; font-size: 2.6vh; color: var(--muted); }
+  #searchPanel { position: absolute; inset: 0; background: var(--bg); z-index: 5; display: none; flex-direction: column; padding: 2.4vh; gap: 1.6vh; }
+  #searchPanel.open { display: flex; }
+  #searchBar { display: flex; align-items: center; gap: 1.6vh; background: var(--card); border-radius: 2.4vh; padding: 0 2.4vh; height: 10vh; box-shadow: var(--shadow); }
+  #searchBar svg { width: 4vh; height: 4vh; color: var(--muted); flex: none; }
+  #searchInput { flex: 1; height: 100%; border: none; outline: none; background: transparent; color: var(--text); font-size: 3.4vh;
+    font-family: Vazirmatn, system-ui, sans-serif; }
+  #searchInput::-webkit-search-cancel-button { display: none; }
+  #searchClose { width: 7vh; height: 7vh; border-radius: 50%; border: none; background: var(--line); font-size: 3vh; cursor: pointer; }
+  #results { flex: 1; overflow-y: auto; background: var(--card); border-radius: 2.4vh; box-shadow: var(--shadow); }
+  .res { display: flex; align-items: center; gap: 2vh; padding: 0 2.6vh; min-height: 11vh; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .res:active { background: var(--line); }
+  .res .ic { width: 6vh; height: 6vh; border-radius: 50%; background: var(--line); display: flex; align-items: center; justify-content: center; font-size: 3vh; flex: none; }
+  .res .tx { flex: 1; min-width: 0; font-family: Vazirmatn, system-ui, sans-serif; }
+  .res .nm { font-size: 3vh; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .sub { font-size: 2.2vh; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .km { font-size: 2.4vh; color: var(--muted); flex: none; }
+  .res.empty { justify-content: center; color: var(--muted); font-size: 2.6vh; cursor: default; }
+  #update { position: absolute; left: 50%; bottom: 3vh; transform: translateX(-50%); z-index: 6; display: none; align-items: center; gap: 1.6vh;
+    background: #4b1fd1; color: #fff; border-radius: 3vh; padding: 1vh 1vh 1vh 2.6vh; box-shadow: var(--shadow); font-size: 2.5vh; white-space: nowrap; }
+  #update button { border: 0; border-radius: 2.2vh; font-size: 2.4vh; font-weight: 700; cursor: pointer; }
+  #updBtn { background: #fff; color: #4b1fd1; padding: 1.2vh 2.6vh; }
+  #updLater { background: transparent; color: #fff; padding: 1vh 1.4vh; opacity: .8; }
+  #hint { cursor: pointer; }
+  #hint { position: absolute; top: 17vh; left: 50%; transform: translateX(-50%); background: var(--card);
+    border-radius: 5vh; padding: 1.6vh 3.2vh; font-size: 2.8vh; box-shadow: var(--shadow); white-space: nowrap; }
+
+  #mapBtns { position: absolute; right: 2.4vh; top: 2.4vh; display: flex; flex-direction: column; gap: 1.6vh; }
+  .round { width: 9.5vh; height: 9.5vh; border-radius: 50%; background: var(--card); border: none; box-shadow: var(--shadow);
+    font-size: 2.5vh; font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .round svg { width: 4.4vh; height: 4.4vh; }
+  .round:active, .dockBtn:active { transform: scale(.94); }
+  #recenter { display: none; }
+  #weather { width: 9.5vh; height: 9.5vh; border-radius: 2.4vh; background: var(--card); box-shadow: var(--shadow); display: none;
+    flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+  #wxIcon { font-size: 3.8vh; }
+  #wxTemp { font-size: 2.6vh; margin-top: 0.4vh; }
+  .round.place.unset { opacity: .55; }
+  .round.place.picking { background: var(--accent); color: #fff; opacity: 1; }
+
+  #trip { display: none; align-items: center; gap: 3.4vh; margin-left: 3vh; padding-left: 3vh; border-left: 1px solid var(--line); height: 8vh; }
+  .stat b { font-size: 4vh; display: block; line-height: 1.05; font-weight: 600; }
+  .stat span { font-size: 2.2vh; color: var(--muted); }
+  #etaVal { color: var(--green); }
+  #trafficVal { font-size: 3vh; padding: 0.4vh 1.4vh; border-radius: 1vh; color: #fff; background: var(--green); }
+  #trafficVal.mod { background: #f59e0b; } #trafficVal.heavy { background: var(--red); }
+  #trip .grow { flex: 1; }
+  #endBtn { background: var(--red); color: #fff; border: none; border-radius: 2vh; font-size: 3vh; font-weight: 700;
+    padding: 1.6vh 3.6vh; cursor: pointer; margin-left: 1vh; }
+
+  /* ---------- Bottom dock ---------- */
+  #dock { grid-row: 2; grid-column: 1; background: var(--panel); border-top: 1px solid var(--line);
+    display: flex; align-items: center; padding: 0 3vh; gap: 1vh; }
+  .dockBtn { height: 9vh; min-width: 11vh; padding: 0 2.2vh; border-radius: 2vh; border: none; background: transparent;
+    display: flex; align-items: center; justify-content: center; gap: 1.2vh; font-size: 2.6vh; font-weight: 600; cursor: pointer; }
+  .dockBtn svg { width: 4.6vh; height: 4.6vh; }
+  .dockBtn.on { background: var(--accent); color: #fff; }
+  #dock .grow { flex: 1; }
+  #dock.nav .lbl { display: none; }
+  #dock.nav .dockBtn { min-width: 9vh; padding: 0 1.6vh; }
+  #clock { font-size: 3.6vh; font-weight: 600; padding: 0 2vh; }
+
+  #loading { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #fff; z-index: 100; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; transition: opacity .6s ease; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  #ldLogo { display: block; animation: breathe 2.4s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.015); opacity: .92; } }
+  #ldBar { position: absolute; left: 50%; top: 50%; width: 120px; margin-left: -60px; height: 3px; border-radius: 2px; background: #ece9f7; overflow: hidden; }
+  #ldBar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: #4b1fd1; animation: ld 1.1s ease-in-out infinite; }
+  @keyframes ld { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+  #ldDiag { display: none; position: absolute; left: 16px; top: 16px; max-width: 60%; font: 12px/1.45 system-ui, sans-serif; color: #555;
+    background: #f4f2fb; border-radius: 10px; padding: 10px 12px; text-align: left; }
+  #ldBtns { margin-top: 8px; } #ldBtns button { font-size: 14px; padding: 8px 14px; margin-right: 8px; border: 0; border-radius: 8px; background: #4b1fd1; color: #fff; }
+  #ldPowered { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); opacity: .9; }
+  #credit { position: absolute; right: 1.2vh; bottom: 1vh; z-index: 2; font-size: 1.7vh; color: var(--muted); background: var(--card);
+    padding: 0.5vh 1.2vh; border-radius: 1.2vh; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
+  #credit b { color: var(--text); font-weight: 700; }
+  #creditMore { display: none; } #credit.open #creditMore { display: inline; }
+  .dest-pin { width: 4.4vh; height: 4.4vh; border-radius: 50% 50% 50% 0; background: var(--red); transform: rotate(-45deg);
+    border: 0.6vh solid #fff; box-shadow: var(--shadow); }
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="mapWrap">
+    <div id="map"></div>
+    <div id="credit" title="Map credits"><b>XANav</b> by XACOD · © OpenStreetMap<span id="creditMore"> · OpenMapTiles · OpenFreeMap</span></div>
+    <div id="speedCard">
+      <svg id="gauge" viewBox="0 0 200 200">
+        <g id="gTicks"></g>
+        <path id="gTrack" fill="none" stroke-width="7"/>
+        <g id="gZones"></g>
+        <path id="gFill" fill="none" stroke-width="3" stroke-linecap="round"/>
+        <g id="needle"><path d="M140 97 L182 99.3 L182 100.7 L140 103 Z" fill="#ff4a1c"/></g>
+      </svg>
+      <div id="speedVal">0</div><div id="speedUnit">km/h</div>
+      <div id="gpsLine"><span id="gpsDot"></span><span id="gpsText">…</span></div>
+    </div>
+    <div id="signals">
+      <svg id="sigL" viewBox="0 0 48 48"><path d="M4 24 22 8v10h22v12H22v10z"/></svg>
+      <svg id="sigR" viewBox="0 0 48 48"><path d="M44 24 26 8v10H4v12h22v10z"/></svg>
+    </div>
+    <div id="music" title="Now playing">
+      <div id="mBlur"></div>
+      <div id="mArt"><svg id="vinyl" viewBox="0 0 100 100">
+        <circle cx="50" cy="50" r="48" fill="#111"/>
+        <circle cx="50" cy="50" r="42" fill="none" stroke="#2a2a2a" stroke-width="1"/><circle cx="50" cy="50" r="36" fill="none" stroke="#2a2a2a" stroke-width="1"/>
+        <circle cx="50" cy="50" r="30" fill="none" stroke="#2a2a2a" stroke-width="1"/><circle cx="50" cy="50" r="24" fill="none" stroke="#262626" stroke-width="1"/>
+        <path d="M50 6 A44 44 0 0 1 88 28" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="50" cy="50" r="15" fill="url(#lbl)"/><circle cx="50" cy="50" r="2.4" fill="#eee"/>
+        <defs><linearGradient id="lbl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7a59"/><stop offset="1" stop-color="#8b3dff"/></linearGradient></defs>
+      </svg><svg id="ring" viewBox="0 0 100 100"><g transform="rotate(0 50 50)"><rect class="rb" style="animation-delay:-0.00s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(15 50 50)"><rect class="rb" style="animation-delay:-0.37s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(30 50 50)"><rect class="rb" style="animation-delay:-0.74s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(45 50 50)"><rect class="rb" style="animation-delay:-0.21s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(60 50 50)"><rect class="rb" style="animation-delay:-0.58s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(75 50 50)"><rect class="rb" style="animation-delay:-0.05s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(90 50 50)"><rect class="rb" style="animation-delay:-0.42s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(105 50 50)"><rect class="rb" style="animation-delay:-0.79s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(120 50 50)"><rect class="rb" style="animation-delay:-0.26s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(135 50 50)"><rect class="rb" style="animation-delay:-0.63s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(150 50 50)"><rect class="rb" style="animation-delay:-0.10s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(165 50 50)"><rect class="rb" style="animation-delay:-0.47s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(180 50 50)"><rect class="rb" style="animation-delay:-0.84s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(195 50 50)"><rect class="rb" style="animation-delay:-0.31s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(210 50 50)"><rect class="rb" style="animation-delay:-0.68s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(225 50 50)"><rect class="rb" style="animation-delay:-0.15s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(240 50 50)"><rect class="rb" style="animation-delay:-0.52s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(255 50 50)"><rect class="rb" style="animation-delay:-0.89s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(270 50 50)"><rect class="rb" style="animation-delay:-0.36s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(285 50 50)"><rect class="rb" style="animation-delay:-0.73s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(300 50 50)"><rect class="rb" style="animation-delay:-0.20s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(315 50 50)"><rect class="rb" style="animation-delay:-0.57s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(330 50 50)"><rect class="rb" style="animation-delay:-0.04s" x="49" y="22" width="2" height="9" rx="1"/></g><g transform="rotate(345 50 50)"><rect class="rb" style="animation-delay:-0.41s" x="49" y="22" width="2" height="9" rx="1"/></g></svg></div>
+      <div id="mText"><div class="mLine" id="mTitleBox"><span id="mTitle">Song title</span></div><div class="mLine" id="mArtistBox"><span id="mArtist">Artist</span></div></div>
+      <div id="mCtrl">
+        <button class="mBtn" id="mPrev"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+        <button class="mBtn main" id="mPlay"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+        <button class="mBtn" id="mNext"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      </div>
+    </div>
+    <div id="limit" title="Speed limit"><span id="limitVal">–</span></div>
+    <div id="update"><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
+    <div id="hint">🔍  Where to? — search or tap the map</div>
+    <div id="searchPanel">
+      <div id="searchBar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.8-4.8"/></svg>
+        <input id="searchInput" type="search" dir="auto" autocomplete="off" placeholder="Where to? · کجا می‌روید؟">
+        <button id="searchClose" title="Close">✕</button>
+      </div>
+      <div id="results"></div>
+    </div>
+    <div id="turn">
+      <svg id="turnIcon" viewBox="0 0 64 64"></svg>
+      <div id="turnBody"><div id="turnTop"><span id="turnDist">–</span><span id="turnText"></span></div><div id="turnStreet"></div><div id="turnDest"></div></div>
+    </div>
+    <div id="then"></div>
+    <div id="mapBtns">
+      <div id="weather" title="Weather here"><span id="wxIcon"></span><b id="wxTemp">–°</b></div>
+      <button class="round" id="view3d">3D</button>
+      <button class="round place" id="homeBtn" title="Home — برج دوقلوی رزت">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg>
+      </button>
+      <button class="round place" id="workBtn" title="Office — ولیعصر، کوچه کوزه‌گر">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>
+      </button>
+      <button class="round" id="recenter" title="Back to my car">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M12 2 20 21 12 17 4 21z"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <nav id="dock">
+    <button class="dockBtn" id="searchBtn" title="Search a place">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.8-4.8"/></svg>
+      <span class="lbl">Search</span>
+    </button>
+    <button class="dockBtn" id="locBtn" title="My location">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+      <span class="lbl">My location</span>
+    </button>
+    <button class="dockBtn" id="simBtn" title="Simulate a drive">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>
+      <span class="lbl">Demo drive</span>
+    </button>
+    <button class="dockBtn" id="fastBtn">1×</button>
+    <div id="trip">
+      <div class="stat"><b id="etaVal">--:--</b><span>arrival</span></div>
+      <div class="stat"><b id="remTime">–</b><span>min</span></div>
+      <div class="stat"><b id="remDist">–</b><span>km</span></div>
+            <div class="stat" id="trafficStat"><b id="trafficVal">–</b><span>traffic ≈</span></div>
+      <button id="endBtn">End</button>
+    </div>
+    <div class="grow"></div>
+    <button class="dockBtn" id="nightBtn" title="Day / night map">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>
+    </button>
+    <div id="clock">--:--</div>
+  </nav>
+</div>
+<div id="loading">
+  <img id="ldLogo" src="brand/splash-logo.png" alt="XANAV">
+  <div id="ldBar"><i></i></div>
+  <img id="ldPowered" src="brand/powered-xacod.png" alt="powered by XACOD">
+  <div id="ldDiag"><div id="ldDiagText"></div>
+    <div id="ldBtns"><button onclick="document.getElementById('loading').classList.add('done');try{XANavAndroid.started()}catch(e){}">Open anyway</button><button onclick="location.reload()">Reload</button></div></div>
+</div>
+<script>
+  setTimeout(function () {
+    var L = document.getElementById('loading'); if (!L || L.classList.contains('done')) return;
+    var ua = navigator.userAgent, cv = (ua.match(/Chrome\/([\d.]+)/) || [])[1] || '?', an = (ua.match(/Android ([\d.]+)/) || [])[1] || '?';
+    var c = document.createElement('canvas'), gl2 = !!c.getContext('webgl2'), gl1 = gl2 || !!(c.getContext('webgl') || c.getContext('experimental-webgl'));
+    var lines = ['Still loading — details for support:', 'Android ' + an + ' · WebView ' + cv,
+      'WebGL: ' + (gl2 ? 'v2' : gl1 ? 'v1 only' : 'NOT AVAILABLE'), 'map: ' + (window.__xMap || 'not started') + ' · car: ' + (window.__xCar || 'not loaded')];
+    (window.__xErr || []).slice(0, 4).forEach(function (e) { lines.push('error: ' + e); });
+    document.getElementById('ldDiagText').innerHTML = lines.map(function (l) { return '<div>' + l.replace(/</g, '&lt;') + '</div>'; }).join('');
+    document.getElementById('ldDiag').style.display = 'block';
+  }, 15000);
+</script>
+<script>
+  // same pixel size as the Android launch screen, so the hand-over is seamless
+  (function () { var d = window.devicePixelRatio || 1;
+    document.getElementById('ldLogo').style.width = (560 / d) + 'px';
+    document.getElementById('ldPowered').style.width = (158 / d) + 'px';
+    document.getElementById('ldBar').style.marginTop = (171 / d / 2 + 24) + 'px'; })();
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ================= Settings =================
+const qs = new URLSearchParams(location.search);
+const VIEW_YAW = Number(qs.get('yaw')) || 0;
+const ZOOM_3D = Number(qs.get('z')) || 21.3, ZOOM_2D = 19.6;
+const FALLBACK = [51.3380, 35.6997];            // Azadi Tower, used until GPS answers
+const DEMO_END = [51.3753, 35.7448];            // Milad Tower
+const CAR_LENGTH_M = 4.4;
+const CAR_VISUAL_SCALE = 1.5;                     // drawn bigger than life, like every nav app
+const MODEL_URL = 'models/lifan-x60.glb';
+const MODEL_YAW_OFFSET = Math.PI;               // the downloaded model faces backwards
+const CAR_TINT = 0x2e2e2e;                      // black Lifan
+const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';   // one style; recoloured for night
+const $ = id => document.getElementById(id);
+let night = qs.has('night') ? true : qs.has('day') ? false : (new Date().getHours() >= 19 || new Date().getHours() < 6);
+let manualTheme = qs.has('night') || qs.has('day');
+let map = null;
+
+// ================= Geometry helpers =================
+const R = 6371000, rad = d => d * Math.PI / 180;
+function dist(a, b) {
+  const dLat = rad(b[1] - a[1]), dLng = rad(b[0] - a[0]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearingOf(a, b) {
+  const y = Math.sin(rad(b[0] - a[0])) * Math.cos(rad(b[1]));
+  const x = Math.cos(rad(a[1])) * Math.sin(rad(b[1])) - Math.sin(rad(a[1])) * Math.cos(rad(b[1])) * Math.cos(rad(b[0] - a[0]));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
+
+// ================= Car model (shared by map + side panel) =================
+let carModelPromise = null;
+function loadCarModel() {
+  carModelPromise ??= new Promise((resolve) => {
+    new GLTFLoader().load(MODEL_URL, (gltf) => {
+      gltf.scene.traverse(o => {
+        if (!o.isMesh) return;
+        o.material = [].concat(o.material).map(blackPaint);
+        if (o.material.length === 1) o.material = o.material[0];
+      });
+      resolve(gltf.scene);
+    }, undefined, () => resolve(null));
+  });
+  return carModelPromise;
+}
+const ROOF_Y = 0.43;                      // roof edge in scan units
+const BELT_Y = 0.27;                      // window line in the scan's own units (car height ≈ 0.474)
+function blackPaint(src) {
+  // The scanned texture is a WHITE car. Repaint only the white paint black (owner's car is black);
+  // dark glass, tyres, red lamps and grey trim keep their texture colour.
+  const m = new THREE.MeshPhysicalMaterial({ map: src.map, color: 0xffffff, metalness: 0.1, roughness: 0.5,
+    clearcoat: 0.35, clearcoatRoughness: 0.3, envMapIntensity: 0.28,
+    side: THREE.DoubleSide });                 // scan has pin-holes: show the dark inside instead of the road
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = 'varying float vObjY;\nvarying float vUpN;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vObjY = position.y; vUpN = abs(normal.y);');
+    sh.fragmentShader = 'varying float vObjY;\nvarying float vUpN;\nfloat glassMask = 0.0;\n' + sh.fragmentShader.replace('#include <map_fragment>', `
+      #ifdef USE_MAP
+        vec3 t = texture2D(map, vMapUv).rgb;
+        float l = dot(t, vec3(0.2126, 0.7152, 0.0722));
+        float sat = max(t.r, max(t.g, t.b)) - min(t.r, min(t.g, t.b));
+        float red = smoothstep(0.12, 0.25, t.r - max(t.g, t.b));             // tail lamps stay red
+        float paint = smoothstep(0.10, 0.30, l) * (1.0 - red);
+        vec3 rest = mix(vec3(l), t, red) * 0.6;                              // glass / tyres: neutral dark, no blue specks
+        glassMask = smoothstep(${BELT_Y - 0.008}, ${BELT_Y + 0.008}, vObjY) * (1.0 - smoothstep(${ROOF_Y - 0.01}, ${ROOF_Y + 0.01}, vObjY))
+                    * (1.0 - smoothstep(0.78, 0.9, vUpN)) * (1.0 - red);
+        vec3 col = mix(rest, vec3(0.012), paint);
+        col = mix(col, vec3(0.006, 0.009, 0.013), glassMask);                 // tinted glass
+        diffuseColor.rgb *= col;
+      #endif`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.06, glassMask);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, 0.0, glassMask);');
+  };
+  return m;
+}
+function normalizeModel(obj) {            // -> length CAR_LENGTH_M, wheels on y=0, front facing -Z
+  const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3());
+  obj.scale.setScalar(CAR_LENGTH_M / Math.max(size.x, size.z));
+  const b2 = new THREE.Box3().setFromObject(obj), c = b2.getCenter(new THREE.Vector3());
+  obj.position.set(-c.x, -b2.min.y, -c.z);
+  const wrap = new THREE.Group(); wrap.add(obj); wrap.rotation.y = MODEL_YAW_OFFSET;
+  const outer = new THREE.Group(); outer.add(wrap); return outer;
+}
+function shadowPlane(opacity) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 10, 64, 64, 64);
+  gr.addColorStop(0, `rgba(0,0,0,${opacity})`); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 5.6),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.02; return m;
+}
+
+
+// ---- Wheels: the scan has no separate wheels, so real ones (225/65 R17, 5-spoke alloy) are fitted where the tyres touch the ground ----
+const WHEEL_R = 0.362 * CAR_LENGTH_M / 4.325, WHEEL_W = 0.24;
+let rimTex = null;
+function makeRimTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#111214'; g.fillRect(0, 0, 256, 256);                                  // sidewall
+  g.translate(128, 128);
+  const rr = 128 * 0.6;
+  const grd = g.createRadialGradient(0, 0, 10, 0, 0, rr); grd.addColorStop(0, '#d9dde3'); grd.addColorStop(1, '#8d939c');
+  g.fillStyle = '#23262b'; g.beginPath(); g.arc(0, 0, rr, 0, Math.PI * 2); g.fill();     // dark gaps behind spokes
+  g.fillStyle = grd; g.beginPath(); g.arc(0, 0, rr, 0, Math.PI * 2); g.arc(0, 0, rr - 10, 0, Math.PI * 2, true); g.fill(); // rim lip
+  for (let i = 0; i < 5; i++) {                                                          // five split spokes
+    g.save(); g.rotate(i * Math.PI * 2 / 5);
+    g.beginPath(); g.moveTo(-9, -18); g.lineTo(-17, -rr + 9); g.lineTo(17, -rr + 9); g.lineTo(9, -18); g.closePath(); g.fill();
+    g.restore();
+  }
+  g.beginPath(); g.arc(0, 0, 22, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#2b2e33'; g.beginPath(); g.arc(0, 0, 9, 0, Math.PI * 2); g.fill();     // centre cap
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function addWheels(carGroup) {
+  carGroup.updateMatrixWorld(true);
+  // contact patches: lowest vertices of the scan, split into the four corners
+  const corners = { FL: [], FR: [], RL: [], RR: [] }, v = new THREE.Vector3();
+  carGroup.traverse(o => {
+    if (!o.isMesh || !o.geometry.attributes.position) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += 2) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (v.y > 0.05 || Math.abs(v.x) < 0.45) continue;
+      corners[(v.z < 0 ? 'F' : 'R') + (v.x < 0 ? 'L' : 'R')].push([v.x, v.z]);
+    }
+  });
+  rimTex ??= makeRimTex();
+  const tyre = new THREE.MeshStandardMaterial({ color: 0x141517, roughness: 0.92 });
+  const rim = new THREE.MeshStandardMaterial({ map: rimTex, metalness: 0.6, roughness: 0.35 });
+  const wheels = [];
+  for (const [key, pts] of Object.entries(corners)) {
+    if (pts.length < 5) continue;
+    const xs = pts.map(p => p[0]).sort((a, b) => a - b), zs = pts.map(p => p[1]).sort((a, b) => a - b);
+    const z = zs[Math.floor(zs.length / 2)], side = xs[Math.floor(xs.length / 2)] < 0 ? -1 : 1;
+    // outer face of the scanned tyre at this corner (low down, below the wheel arch)
+    let outer = 0;
+    carGroup.traverse(o => {
+      if (!o.isMesh || !o.geometry.attributes.position) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        if (v.y < 0.08 || v.y > 0.42 || Math.abs(v.z - z) > 0.28 || Math.sign(v.x) !== side) continue;
+        outer = Math.max(outer, Math.abs(v.x));
+      }
+    });
+    const x = side * (outer - WHEEL_W / 2 - 0.004);
+    const geo = new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, WHEEL_W, 40, 1); geo.rotateZ(Math.PI / 2);
+    const spin = new THREE.Mesh(geo, [tyre, rim, rim]);
+    const steer = new THREE.Group(); steer.position.set(x, WHEEL_R, z); steer.add(spin);
+    carGroup.add(steer); wheels.push({ steer, spin, front: key[0] === 'F' });
+  }
+  carGroup.userData.wheels = wheels;
+  return carGroup;
+}
+let wheelSets = [];
+function updateWheels(dt, speedMs, yawRateDeg) {
+  const wheelbase = 2.6, steerMax = 0.6;
+  const steerAngle = speedMs > 0.5 ? Math.max(-steerMax, Math.min(steerMax, Math.atan(wheelbase * rad(yawRateDeg) / speedMs))) : 0;
+  for (const set of wheelSets) for (const w of set) {
+    w.spin.rotation.x -= speedMs / WHEEL_R * dt;                       // roll forward
+    if (w.front) w.steer.rotation.y += (-steerAngle - w.steer.rotation.y) * Math.min(1, dt * 6);
+  }
+}
+
+// ---- Iranian plate (ایران ۷۰ — ۱۲ د ۱۶۵), drawn once and stuck on the bumpers ----
+const PLATE = { left: '۱۲', letter: 'د', right: '۱۶۵', region: '۷۰' };
+let plateTexPromise = null;
+function plateTexture() {
+  plateTexPromise ??= (async () => {
+    try { await document.fonts.load('800 140px Vazirmatn'); } catch {}
+    const W = 1040, H = 220, c = document.createElement('canvas'); c.width = W * 2; c.height = H * 2;
+    const g = c.getContext('2d'); g.scale(2, 2); g.direction = 'ltr';
+    const rr = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
+    rr(0, 0, W, H, 22); g.fillStyle = '#111'; g.fill();
+    rr(8, 8, W - 16, H - 16, 16); g.fillStyle = '#fff'; g.fill();
+    g.save(); rr(8, 8, W - 16, H - 16, 16); g.clip();
+    g.fillStyle = '#0b3fa8'; g.fillRect(8, 8, 120, H - 16);                          // blue strip
+    [['#239f40', 0], ['#ffffff', 1], ['#da0000', 2]].forEach(([col, i]) => { g.fillStyle = col; g.fillRect(30, 40 + i * 20, 76, 20); });
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '700 30px system-ui, sans-serif';
+    g.fillText('I.R.', 68, 140); g.fillText('IRAN', 68, 176);
+    g.fillStyle = '#111'; g.fillRect(860, 8, 8, H - 16);                              // region divider
+    g.restore();
+    g.fillStyle = '#111'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '800 150px Vazirmatn, sans-serif';
+    g.fillText(PLATE.left, 290, 122); g.fillText(PLATE.right, 700, 122);
+    g.font = '700 130px Vazirmatn, sans-serif'; g.fillText(PLATE.letter, 492, 112);
+    g.font = '700 46px Vazirmatn, sans-serif'; g.fillText('ایران', 950, 62);
+    g.font = '800 110px Vazirmatn, sans-serif'; g.fillText(PLATE.region, 950, 150);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+  })();
+  return plateTexPromise;
+}
+async function addPlates(carGroup) {
+  carGroup.updateMatrixWorld(true);
+  const tex = await plateTexture();
+  const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4 });
+  const ray = new THREE.Raycaster();
+  // front plate low on the bumper, rear plate on the tailgate; ray finds the real surface of the model
+  for (const [fromZ, dirZ, heights] of [[-10, 1, [0.48, 0.55, 0.42]], [10, -1, [0.9, 0.86, 0.8]]]) {
+    let hit = null;
+    for (const y of heights) {
+      ray.set(new THREE.Vector3(0, y, fromZ), new THREE.Vector3(0, 0, dirZ));
+      hit = ray.intersectObject(carGroup, true)[0]; if (hit) break;
+    }
+    if (!hit) continue;
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.118), mat);
+    plate.position.set(0, hit.point.y, hit.point.z - dirZ * 0.04);
+    plate.rotation.y = dirZ > 0 ? Math.PI : 0;    // face outward
+    carGroup.add(plate);
+  }
+  return carGroup;
+}
+
+
+// ---- Car lights: daytime running lights by day, headlights + beam + tail lights at night ----
+function glowTex(inner, outer) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, inner); gr.addColorStop(0.25, inner); gr.addColorStop(1, outer);
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
+}
+function beamTex() {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 256;
+  const g = c.getContext('2d');
+  const lin = g.createLinearGradient(0, 256, 0, 0);       // bright at the car (bottom), fading ahead
+  lin.addColorStop(0, 'rgba(255,244,214,0.85)'); lin.addColorStop(0.5, 'rgba(255,244,214,0.35)'); lin.addColorStop(1, 'rgba(255,244,214,0)');
+  g.fillStyle = lin; g.beginPath(); g.moveTo(40, 256); g.lineTo(88, 256); g.lineTo(128, 0); g.lineTo(0, 0); g.closePath(); g.fill();
+  return new THREE.CanvasTexture(c);
+}
+const LIGHT_TEX = {};
+const lightSets = [];
+let signal = null, signalOn = false;            // turn signal (راهنما)
+function stripTex(core, halo) {             // horizontal lamp strip with a soft glow, like the Lifan X60 lamps
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.shadowColor = halo; g.shadowBlur = 22; g.fillStyle = core;
+  for (let i = 0; i < 3; i++) { g.beginPath(); g.roundRect(34, 24, 188, 16, 8); g.fill(); }
+  return new THREE.CanvasTexture(c);
+}
+function tailTex(color, glow, body, mirror) { // Lifan X60 tail lamp: LED trapezoid ring (red = tail, amber = turn signal)
+  const c = document.createElement('canvas'); c.width = 128; c.height = 170;
+  const g = c.getContext('2d');
+  if (mirror) { g.translate(128, 0); g.scale(-1, 1); }     // the slanted edge is always on the outer side
+  if (body) {                                                 // red lens around the ring
+    g.beginPath(); g.moveTo(34, 10); g.lineTo(104, 14); g.lineTo(114, 162); g.lineTo(10, 156); g.closePath();
+    g.fillStyle = 'rgba(200,20,15,0.55)'; g.fill();
+  }
+  g.beginPath(); g.moveTo(54, 30); g.lineTo(90, 32); g.lineTo(100, 140); g.lineTo(30, 136); g.closePath();
+  g.lineJoin = 'round'; g.shadowColor = glow; g.shadowBlur = 16; g.strokeStyle = color; g.lineWidth = 11;
+  g.stroke(); g.stroke();
+  return new THREE.CanvasTexture(c);
+}
+function texPixels(tex) {
+  if (!tex.userData.px) {
+    const img = tex.image, c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    tex.userData.px = { w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data };
+  }
+  return tex.userData.px;
+}
+function findRearLamps(carGroup) {                // red texels on the back of the car, upper half = tail lamps
+  const found = { '-1': [], '1': [] }, v = new THREE.Vector3();
+  carGroup.traverse(o => {
+    if (!o.isMesh || !o.geometry.attributes.uv) return;
+    const map = [].concat(o.material)[0].map; if (!map || !map.image) return;
+    const px = texPixels(map), pos = o.geometry.attributes.position, uv = o.geometry.attributes.uv;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (v.z < 1.3 || v.y < 0.72 || v.y > 1.35) continue;
+      const x = Math.min(px.w - 1, Math.floor(((uv.getX(i) % 1) + 1) % 1 * px.w));
+      const y = Math.min(px.h - 1, Math.floor(((uv.getY(i) % 1) + 1) % 1 * px.h));
+      const k = (y * px.w + x) * 4, r = px.d[k], g = px.d[k + 1], b = px.d[k + 2];
+      if (r > 100 && r > g * 1.7 && r > b * 1.7) found[v.x < 0 ? '-1' : '1'].push(v.clone());
+    }
+  });
+  const out = {};
+  for (const k of ['-1', '1']) {
+    const pts = found[k]; if (pts.length < 12) continue;
+    const q = (arr, f) => arr[Math.min(arr.length - 1, Math.floor(arr.length * f))];
+    const xs = pts.map(p => p.x).sort((a, b) => a - b), ys = pts.map(p => p.y).sort((a, b) => a - b), zs = pts.map(p => p.z).sort((a, b) => a - b);
+    out[k] = { x: (q(xs, 0.1) + q(xs, 0.9)) / 2, y: (q(ys, 0.08) + q(ys, 0.92)) / 2,
+               w: Math.max(0.14, q(xs, 0.92) - q(xs, 0.08)), h: Math.max(0.18, q(ys, 0.95) - q(ys, 0.05)), z: q(zs, 0.97) };
+  }
+  return out;
+}
+function addLights(carGroup) {
+  LIGHT_TEX.white ??= stripTex('#ffffff', 'rgba(255,245,220,1)');
+  LIGHT_TEX.drl ??= stripTex('#f4f8ff', 'rgba(200,225,255,0.9)');
+  LIGHT_TEX.red ??= stripTex('#ff3b2f', 'rgba(255,0,0,1)');
+  LIGHT_TEX.amber ??= stripTex('#ffb300', 'rgba(255,150,0,1)');
+  LIGHT_TEX.beam ??= beamTex();
+  LIGHT_TEX.tailL ??= tailTex('#ff3326', 'rgba(255,0,0,1)', true, false); LIGHT_TEX.tailR ??= tailTex('#ff3326', 'rgba(255,0,0,1)', true, true);
+  LIGHT_TEX.ambL ??= tailTex('#ffb000', 'rgba(255,140,0,1)', false, false); LIGHT_TEX.ambR ??= tailTex('#ffb000', 'rgba(255,140,0,1)', false, true);
+  const add = (tex, w, h) => new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  carGroup.updateMatrixWorld(true);
+  const ray = new THREE.Raycaster(), set = { drl: [], head: [], tail: [], beam: [], turnL: [], turnR: [] };
+  let frontZ = -2.2;
+  const rearLamps = findRearLamps(carGroup);
+  console.log('rear lamps', JSON.stringify(rearLamps));
+  const place = (mesh, x, y, front) => {        // stick a lamp onto the real body surface
+    const dirZ = front ? 1 : -1;
+    ray.set(new THREE.Vector3(x, y, front ? -10 : 10), new THREE.Vector3(0, 0, dirZ));
+    const hit = ray.intersectObject(carGroup, true)[0];
+    const z = (hit ? hit.point.z : -dirZ * 2.15) - dirZ * 0.03;
+    if (front) frontZ = Math.min(frontZ, z);
+    mesh.position.set(x, y, z); mesh.rotation.y = front ? Math.PI : 0; carGroup.add(mesh); return mesh;
+  };
+  for (const side of [-1, 1]) {                 // +X is the car's right side
+    // front: swept headlight strip, thin daytime-running strip, amber indicator at the outer corner
+    set.head.push(place(add(LIGHT_TEX.white, 0.62, 0.155), side * 0.56, 0.86, true));
+    set.drl.push(place(add(LIGHT_TEX.drl, 0.5, 0.1), side * 0.56, 0.82, true));
+    (side > 0 ? set.turnR : set.turnL).push(place(add(LIGHT_TEX.amber, 0.3, 0.075), side * 0.8, 0.86, true));
+    // rear, measured from the photo: tall wedge lamps at the upper corners + small red strips low on the bumper
+    // (viewed from behind the car's right side is on screen-right; the wedge leans outward)
+    const lamp = rearLamps[String(side)];
+    if (lamp) {                                   // exactly on the scanned lamp
+      const mk = tex => { const m = place(add(tex, lamp.w * 1.08, lamp.h * 1.05), lamp.x, lamp.y, false); m.position.z += 0.02; return m; };
+      const ring = mk(side > 0 ? LIGHT_TEX.tailR : LIGHT_TEX.tailL); ring.userData.ring = side > 0 ? 'right' : 'left'; set.tail.push(ring);
+      (side > 0 ? set.turnR : set.turnL).push(mk(side > 0 ? LIGHT_TEX.ambR : LIGHT_TEX.ambL));
+    } else {
+      set.tail.push(place(add(side > 0 ? LIGHT_TEX.tailR : LIGHT_TEX.tailL, 0.27, 0.36), side * 0.72, 0.98, false));
+      (side > 0 ? set.turnR : set.turnL).push(place(add(side > 0 ? LIGHT_TEX.ambR : LIGHT_TEX.ambL, 0.27, 0.36), side * 0.72, 0.98, false));
+    }
+    set.tail.push(place(add(LIGHT_TEX.red, 0.24, 0.07), side * 0.64, 0.56, false));
+  }
+  // mirror repeaters: the widest points of the body above the beltline are the mirror caps
+  const tips = { '-1': null, '1': null }, vv = new THREE.Vector3();
+  carGroup.traverse(o => {
+    if (!o.isMesh || !o.geometry.attributes.position || o.userData.isLamp) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += 3) {
+      vv.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (vv.y < 0.9 || vv.y > 1.3 || vv.z > 0) continue;
+      const k = vv.x < 0 ? '-1' : '1';
+      if (!tips[k] || Math.abs(vv.x) > Math.abs(tips[k].x)) tips[k] = vv.clone();
+    }
+  });
+  for (const side of [-1, 1]) {
+    const tip = tips[String(side)], list = side > 0 ? set.turnR : set.turnL;
+    if (tip) {
+      const back = add(LIGHT_TEX.amber, 0.16, 0.045); back.position.set(tip.x - side * 0.05, tip.y - 0.02, tip.z + 0.09); carGroup.add(back); list.push(back);
+      const out = add(LIGHT_TEX.amber, 0.16, 0.045); out.position.set(tip.x + side * 0.01, tip.y - 0.02, tip.z); out.rotation.y = side * Math.PI / 2; carGroup.add(out); list.push(out);
+    }
+    // front corner wraps round to the side
+    const sideLamp = add(LIGHT_TEX.amber, 0.22, 0.06); sideLamp.position.set(side * 0.9, 0.84, frontZ + 0.28);
+    sideLamp.rotation.y = side * Math.PI / 2; carGroup.add(sideLamp); list.push(sideLamp);
+  }
+  const beam = add(LIGHT_TEX.beam, 4.2, 9); beam.material.opacity = 0.9;
+  beam.rotation.x = -Math.PI / 2; beam.position.set(0, 0.05, frontZ - 4.5); carGroup.add(beam); set.beam.push(beam);
+  lightSets.push(set); applyLights();
+  return carGroup;
+}
+function applyLights() {
+  for (const s of lightSets) {
+    s.drl.forEach(m => m.visible = !night);
+    [...s.head, ...s.tail, ...s.beam].forEach(m => m.visible = night && !(m.userData.ring && signalOn && signal === m.userData.ring));
+    s.turnL.forEach(m => m.visible = signalOn && signal === 'left');
+    s.turnR.forEach(m => m.visible = signalOn && signal === 'right');
+  }
+  map?.triggerRepaint?.();
+}
+// Sun height for a place and time (simple NOAA formula). Night = sun below the horizon.
+function sunAltitude(lat, lng, date = new Date()) {
+  const d = (date - Date.UTC(2000, 0, 1, 12)) / 864e5;
+  const g = rad((357.529 + 0.98560028 * d) % 360), q = (280.459 + 0.98564736 * d) % 360;
+  const L = rad(q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)), e = rad(23.439 - 0.00000036 * d);
+  const dec = Math.asin(Math.sin(e) * Math.sin(L)), ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+  const ha = rad(((gmst * 15 + lng) - ra * 180 / Math.PI + 540) % 360 - 180);
+  return Math.asin(Math.sin(rad(lat)) * Math.sin(dec) + Math.cos(rad(lat)) * Math.cos(dec) * Math.cos(ha)) * 180 / Math.PI;
+}
+
+
+// ================= Map =================
+document.body.classList.toggle('night', night);
+window.__xMap = 'creating';
+if (maplibregl.importScriptInWorkers) { try { maplibregl.importScriptInWorkers(new URL('polyfills.js', location.href).href); } catch (e) {} }
+// Persian / Arabic street names: shape and order right-to-left text correctly
+maplibregl.setRTLTextPlugin(new URL('vendor/mapbox-gl-rtl-text.min.js', location.href).href, false);
+map = new maplibregl.Map({
+  container: 'map', style: STYLE_URL, antialias: true, maxZoom: 23,
+  center: FALLBACK, zoom: ZOOM_3D, pitch: 60, maxPitch: 70, attributionControl: false,
+});
+const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * 0.66), bottom: 0, left: 0, right: 0 });
+
+const car = { pos: FALLBACK.slice(), bearing: 0 };
+const carLayer = {
+  id: 'car-3d', type: 'custom', renderingMode: '3d',
+  onAdd(m, gl) {
+    if (this.renderer) return;           // re-added after a day/night style switch
+    this.camera = new THREE.Camera();
+    this.scene = new THREE.Scene();
+    this.scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(30, 80, 40); this.scene.add(sun);
+    this.scene.add(shadowPlane(0.35));
+    this.renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
+    this.renderer.autoClear = false;
+    this.scene.environment = new THREE.PMREMGenerator(this.renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+    loadCarModel().then(async model => { if (model) { const c = addLights(await addPlates(addWheels(normalizeModel(model))));
+      c.traverse(o => { o.frustumCulled = false; });   /* the map camera confuses three.js culling */
+      wheelSets.push(c.userData.wheels); this.scene.add(c); }
+      m.triggerRepaint(); window.__xCar = model ? 'ready' : 'model failed'; ready.car = true; maybeReveal(); });
+  },
+  render(gl, matrix) {
+    const mc = maplibregl.MercatorCoordinate.fromLngLat(car.pos, 0);
+    const s = mc.meterInMercatorCoordinateUnits() * CAR_VISUAL_SCALE;
+    const l = new THREE.Matrix4().makeTranslation(mc.x, mc.y, mc.z).scale(new THREE.Vector3(s, -s, s))
+      .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2))
+      .multiply(new THREE.Matrix4().makeRotationY(-car.bearing * Math.PI / 180));
+    this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(l);
+    this.renderer.resetState();
+    this.renderer.clearDepth();                 // always on top of buildings, like every nav app
+    this.renderer.render(this.scene, this.camera);
+  },
+};
+
+
+// ================= Map style: real road widths + Tesla-like night colours =================
+const PPM = z => 2 ** z / (156543.03 * Math.cos(rad(35.7)));          // pixels per meter (Iran latitude)
+function realWidth(m) {
+  const v = z => m * CAR_VISUAL_SCALE * PPM(z);
+  return ['interpolate', ['exponential', 2], ['zoom'], 12, 1.2, 15, Math.max(1.5, v(15)), 24, v(24)];
+}
+function roadMeters(id) {
+  if (/link/.test(id)) return 7;
+  if (/motorway/.test(id)) return 22;
+  if (/trunk_primary/.test(id)) return 16;
+  if (/secondary_tertiary/.test(id)) return 12;
+  if (/minor|street/.test(id)) return 8;
+  if (/service_track/.test(id)) return 5;
+  if (/path_pedestrian/.test(id)) return 2.5;
+  return null;
+}
+const NIGHT_ROAD = [[/casing/, '#11141a'], [/motorway/, '#6b7487'], [/trunk_primary/, '#5c6476'], [/secondary_tertiary|link/, '#4d5465'],
+                    [/minor|street/, '#3f4552'], [/service_track/, '#373c47'], [/path_pedestrian/, '#30353e'], [/rail/, '#3a3f48']];
+function nightColour(l) {
+  const id = l.id, sl = l['source-layer'] || '';
+  if (l.type === 'background') return ['background-color', '#1c2028'];
+  if (l.type === 'fill-extrusion') return ['fill-extrusion-color', '#2e333d'];
+  if (l.type === 'fill') {
+    if (sl === 'water') return ['fill-color', '#15263b'];
+    if (/park|grass|wood|wetland/.test(id)) return ['fill-color', '#1e2a24'];
+    if (sl === 'building') return ['fill-color', '#2a2f38'];
+    return ['fill-color', '#21252d'];
+  }
+  if (l.type === 'line') {
+    if (sl === 'transportation') { for (const [re, c] of NIGHT_ROAD) if (re.test(id)) return ['line-color', c]; return ['line-color', '#3f4552']; }
+    if (sl === 'waterway') return ['line-color', '#15263b'];
+    if (/park/.test(id)) return ['line-color', '#1e2a24'];
+    return ['line-color', '#454a55'];
+  }
+  return null;
+}
+function tuneStyle() {
+  for (const l of map.getStyle().layers) {
+    if (l.type === 'symbol' && /shield/.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
+    if (l.id === 'natural_earth') { if (night) map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
+    if (l.type === 'line' && l['source-layer'] === 'transportation' && /^(road|bridge|tunnel)_/.test(l.id) && !/rail|hatching/.test(l.id)) {
+      const m = roadMeters(l.id);
+      if (m) map.setPaintProperty(l.id, 'line-width', realWidth(m + (/casing/.test(l.id) ? 1.6 : 0)));
+      if (/path_pedestrian/.test(l.id)) { map.setPaintProperty(l.id, 'line-dasharray', [1, 0]); map.setPaintProperty(l.id, 'line-opacity', 0.55); }
+    }
+    if (!night) continue;
+    const c = nightColour(l); if (c) { try { map.setPaintProperty(l.id, c[0], c[1]); } catch {} }
+    if (l.type === 'symbol') { try { map.setPaintProperty(l.id, 'text-color', '#c3c9d3'); map.setPaintProperty(l.id, 'text-halo-color', '#1c2028'); } catch {} }
+  }
+}
+
+function chevronImage() {                       // white "پیکان" chevron, drawn pointing up (= direction of travel)
+  const c = document.createElement('canvas'); c.width = 96; c.height = 96; const g = c.getContext('2d');
+  g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 14; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(22, 66); g.lineTo(48, 34); g.lineTo(74, 66); g.stroke();
+  return g.getImageData(0, 0, 96, 96);
+}
+// per-street traffic colour (estimate: rush hour hits highways hardest, alleys least)
+const TCOLOR = { light: '#4a7cf0', mod: '#f59e0b', heavy: '#ef4444' };
+function streetTraffic(name) {
+  const t = trafficNow();
+  const cls = /^(بزرگراه|اتوبان|آزادراه)/.test(name || '') ? 'major' : /^(خیابان|بلوار|میدان)/.test(name || '') ? 'medium' : 'minor';
+  if (t === 'heavy') return cls === 'major' ? 'heavy' : cls === 'medium' ? 'mod' : 'light';
+  if (t === 'mod') return cls === 'major' ? 'mod' : 'light';
+  return 'light';
+}
+function remainingRouteFC() {                    // what is still ahead, cut per step and coloured by its street
+  const r = nav.route, feats = [];
+  for (let i = 0; i < r.steps.length; i++) {
+    const s0 = Math.max(r.steps[i].start, nav.traveled), s1 = i + 1 < r.steps.length ? r.steps[i + 1].start : r.total;
+    if (s1 <= s0) continue;
+    const coords = [pointAt(s0 + 0.01).pos];
+    for (let j = 0; j < r.coords.length; j++) if (r.cum[j] > s0 && r.cum[j] < s1) coords.push(r.coords[j]);
+    coords.push(pointAt(s1).pos);
+    if (coords.length > 1) feats.push({ type: 'Feature', properties: { color: TCOLOR[streetTraffic(r.steps[i].step.name)] },
+                                        geometry: { type: 'LineString', coordinates: coords } });
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+let lastArrows = 0;
+function updateArrows(now) {                      // chevrons flowing forward just ahead of the car
+  if (now - lastArrows < 40) return; lastArrows = now;
+  const src = map.getSource('route-arrows'); if (!src) return;
+  if (nav.mode !== 'nav') { src.setData({ type: 'FeatureCollection', features: [] }); return; }
+  const spacing = 7, reach = 70, phase = (now / 1000 * 6) % spacing, feats = [];   // short run in front of the car, like Tesla
+  for (let a = 5 + phase; a < reach; a += spacing) {
+    const d = nav.traveled + a; if (d > nav.route.total - 3) break;
+    const p = pointAt(d), fadeIn = Math.min(1, (a - 5) / 6), fadeOut = 1 - Math.max(0, (a - reach * 0.45) / (reach * 0.55));
+    feats.push({ type: 'Feature', properties: { b: p.bearing, o: Math.max(0, fadeIn * fadeOut) }, geometry: { type: 'Point', coordinates: p.pos } });
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
+}
+const lineFC = coords => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } });
+function addOverlays() {
+  const before = map.getLayer('building-3d') ? 'building-3d' : undefined;
+  const width = (a, b) => realWidth(b === 26 ? 4.8 : 3.4);   // route ribbon ≈ one lane wide
+  map.addSource('route-all', { type: 'geojson', data: lineFC(nav.route?.coords ?? []) });
+  map.addSource('route-left', { type: 'geojson', data: lineFC(nav.route?.coords ?? []) });
+  map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#9aa4b5', 'line-width': width(4, 18) } }, before);
+  map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#1f4fb8', 'line-width': width(7, 26) } }, before);
+  map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['coalesce', ['get', 'color'], '#4a7cf0'], 'line-width': width(4, 18) } }, before);
+  if (!map.hasImage('chevron')) map.addImage('chevron', chevronImage(), { pixelRatio: 2 });
+  map.addSource('route-arrows', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'route-arrows', type: 'symbol', source: 'route-arrows',
+    layout: { 'icon-image': 'chevron', 'icon-rotate': ['get', 'b'], 'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map',
+              'icon-allow-overlap': true, 'icon-ignore-placement': true,
+              'icon-size': ['interpolate', ['exponential', 2], ['zoom'], 15, 1.6 / 2 ** 6.3, 21.3, 1.6, 23, 1.6 * 2 ** 1.7] },
+    paint: { 'icon-opacity': ['*', 0.95, ['get', 'o']] } }, before);
+  map.addLayer(carLayer);
+}
+
+// ================= Routing =================
+const nav = { mode: 'free', route: null, dest: null, traveled: 0, lastReroute: 0, sim: false, arrivedAt: 0 };
+let destMarker = null;
+
+async function fetchRoute(from, to) {
+  const url = `https://router.project-osrm.org/route/v1/driving/${from.join(',')};${to.join(',')}?overview=full&geometries=geojson&steps=true`;
+  const r = (await (await fetch(url)).json()).routes[0];
+  const coords = r.geometry.coordinates, cum = [0];
+  for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + dist(coords[i - 1], coords[i]));
+  const total = cum[cum.length - 1], k = total / (r.distance || 1);
+  const steps = []; let acc = 0;
+  for (const st of r.legs[0].steps) { steps.push({ start: acc * k, step: st }); acc += st.distance; }
+  return { coords, cum, total, steps, duration: r.duration };
+}
+async function startRoute(to, { sim = false, from = null, name = null } = {}) {
+  const start = from ?? (gps.pos ?? car.pos);
+  $('hint').textContent = 'Finding the route…'; $('hint').style.display = 'block';
+  try { nav.route = await fetchRoute(start, to); }
+  catch { $('hint').textContent = 'Route failed — check internet'; return; }
+  if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
+  if (!nav.destName) reverseName(to);
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0;
+  destMarker?.remove();
+  const el = document.createElement('div'); el.className = 'dest-pin';
+  destMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map);
+  map.getSource('route-all')?.setData(lineFC(nav.route.coords));
+  map.getSource('route-left')?.setData(lineFC(nav.route.coords));
+  if (!sim && gps.pos) { const sn = snapToRoute(gps.pos); gps.snapped = sn.off < 35 ? sn.point : null; }
+  if (sim) { car.pos = nav.route.coords[0].slice(); car.bearing = shownBearing = bearingOf(nav.route.coords[0], nav.route.coords[1]); }
+  $('hint').style.display = 'none'; $('turn').style.display = 'flex'; $('trip').style.display = 'flex'; $('dock').classList.add('nav');
+  setSimButton(); goFollow();
+  if (!sim) prefetchRoute(nav.route);
+}
+// Save the map along the whole route right away, so the trip works even if the internet drops.
+// (On the head unit every downloaded piece lands in the app's disk cache.)
+async function prefetchRoute(route) {
+  const tmpl = map.getSource('openmaptiles')?.tiles?.[0];
+  if (!tmpl) return;
+  const want = new Set();
+  const tile = (lng, lat, z) => {
+    const n = 2 ** z, x = Math.floor((lng + 180) / 360 * n);
+    const y = Math.floor((1 - Math.log(Math.tan(rad(lat)) + 1 / Math.cos(rad(lat))) / Math.PI) / 2 * n);
+    return [x, y];
+  };
+  for (let d = 0; d <= route.total; d += 250) {
+    const [lng, lat] = pointAt(d).pos;
+    for (const [z, r] of [[14, 1], [13, 1], [12, 0], [10, 0]]) {        // strip along the road + overview levels
+      const [x, y] = tile(lng, lat, z);
+      for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) want.add(`${z}/${x + dx}/${y + dy}`);
+    }
+  }
+  const urls = [...want].map(k => { const [z, x, y] = k.split('/'); return tmpl.replace('{z}', z).replace('{x}', x).replace('{y}', y); });
+  let i = 0, ok = 0;
+  const worker = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u); if (r.ok) ok++; } catch {} } };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (ok && nav.route === route) { $('hint').textContent = `✓ Map for this route saved offline`; $('hint').style.display = 'block';
+    setTimeout(() => { if (nav.mode === 'nav') $('hint').style.display = 'none'; }, 3500); }
+}
+function endRoute() {
+  gps.snapped = null;
+  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null;
+  map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
+  $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
+  $('hint').textContent = '🔍  Where to? — search or tap the map'; $('hint').style.display = 'block';
+  if (gps.pos) car.pos = gps.pos.slice();
+  setSimButton();
+}
+function pointAt(d) {
+  const { coords, cum } = nav.route;
+  let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
+  const a = coords[i - 1], b = coords[i];
+  const t = Math.min(1, Math.max(0, (d - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1)));
+  return { pos: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], bearing: bearingOf(a, b), i };
+}
+function snapToRoute(p) {                 // nearest point on the route -> distance along it + how far off we are
+  const { coords, cum } = nav.route, kx = Math.cos(rad(p[1])) * 111320, ky = 110540;
+  let best = { off: Infinity, along: 0 };
+  for (let i = 1; i < coords.length; i++) {
+    const ax = (coords[i - 1][0] - p[0]) * kx, ay = (coords[i - 1][1] - p[1]) * ky;
+    const bx = (coords[i][0] - p[0]) * kx, by = (coords[i][1] - p[1]) * ky;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L));
+    const off = Math.hypot(ax + dx * t, ay + dy * t);
+    if (off < best.off) best = { off, along: cum[i - 1] + (cum[i] - cum[i - 1]) * t,
+      point: [coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t, coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t] };
+  }
+  return best;
+}
+
+// ================= GPS (head unit GPS on Android, Wi-Fi location on a Mac) =================
+const gps = { snapped: null, pos: null, heading: null, speed: 0, acc: null, last: null };
+function onFix(p) {
+  const pos = [p.coords.longitude, p.coords.latitude];
+  gps.acc = p.coords.accuracy; gps.speed = Math.max(0, p.coords.speed ?? 0);
+  if (p.coords.heading != null && !isNaN(p.coords.heading) && gps.speed > 1.5) gps.heading = p.coords.heading;
+  else if (gps.last && dist(gps.last, pos) > 4) gps.heading = bearingOf(gps.last, pos);
+  if (!gps.last || dist(gps.last, pos) > 4) gps.last = pos;
+  const first = !gps.pos; gps.pos = pos;
+  $('gpsDot').classList.add('ok');
+  $('gpsText').textContent = `±${Math.round(gps.acc)} m`;
+  if (first && !nav.sim) { car.pos = pos.slice(); goFollow(); autoTheme(); }
+  if (nav.mode === 'nav' && !nav.sim) {
+    const s = snapToRoute(pos);
+    gps.snapped = s.off < 35 ? s.point : null;          // close to the road: draw the car on it
+    nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
+    if (s.off > 60 && Date.now() - nav.lastReroute > 10000) {     // off the route: plan a new one
+      nav.lastReroute = Date.now(); startRoute(nav.dest);
+    }
+  }
+}
+function onFixError(e) {
+  $('gpsDot').classList.remove('ok');
+  $('gpsText').textContent = e.code === 1 ? 'Location not allowed' : 'Waiting for GPS…';
+}
+if (window.XANavAndroid) {
+  // the app feeds the head unit's own GPS chip straight in (works offline, no Google services needed)
+  window.nativeFix = (lat, lng, acc, spd, brg) => onFix({ coords: { latitude: lat, longitude: lng, accuracy: acc,
+    speed: spd < 0 ? null : spd, heading: brg < 0 ? null : brg } });
+  window.nativeGpsState = (state) => { if (state === 'off') onFixError({ code: 2 }); if (state === 'denied') onFixError({ code: 1 }); };
+} else if ('geolocation' in navigator) {
+  navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+} else onFixError({ code: 0 });
+
+// ================= Turn text + arrows =================
+function actionText(st) {
+  const m = st.maneuver, mod = m.modifier || 'straight';
+  switch (m.type) {
+    case 'depart': return 'Head out';
+    case 'arrive': return 'Arrive';
+    case 'roundabout': case 'rotary': return `Roundabout · exit ${m.exit || 1}`;
+    case 'fork': return `Keep ${mod.replace('slight ', '')}`;
+    case 'merge': return 'Merge';
+    case 'on ramp': return 'Take the ramp';
+    case 'off ramp': return 'Take the exit';
+    case 'continue': case 'new name': return 'Continue';
+    default: return mod === 'straight' ? 'Go straight' : mod === 'uturn' ? 'U-turn' : `Turn ${mod}`;
+  }
+}
+const streetOf = st => st.maneuver.type === 'arrive' ? (nav.destName || '') : (st.name || st.ref || '');
+function describe(st) {
+  const m = st.maneuver, mod = m.modifier || 'straight', onto = st.name ? ` onto ${st.name}` : '';
+  switch (m.type) {
+    case 'depart': return `Head out${onto}`;
+    case 'arrive': return 'You have arrived';
+    case 'roundabout': case 'rotary': return `Roundabout, exit ${m.exit || 1}${onto}`;
+    case 'fork': return `Keep ${mod.replace('slight ', '')}${onto}`;
+    case 'merge': return `Merge${onto}`;
+    case 'on ramp': return `Take the ramp${onto}`;
+    case 'off ramp': return `Take the exit${onto}`;
+    case 'continue': case 'new name': return `Continue${onto}`;
+    default: return mod === 'straight' ? `Go straight${onto}` : mod === 'uturn' ? `Make a U-turn${onto}` : `Turn ${mod}${onto}`;
+  }
+}
+const MOD_ANGLE = { 'straight': 0, 'slight right': 40, 'right': 90, 'sharp right': 135, 'uturn': 180, 'slight left': -40, 'left': -90, 'sharp left': -135 };
+function arrowSVG(st) {
+  const m = st.maneuver, c = 'currentColor';
+  if (m.type === 'arrive') return `<circle cx="32" cy="24" r="12" fill="none" stroke="${c}" stroke-width="6"/><path d="M32 36v22" stroke="${c}" stroke-width="6" stroke-linecap="round"/>`;
+  if (m.type === 'roundabout' || m.type === 'rotary')
+    return `<circle cx="32" cy="26" r="13" fill="none" stroke="${c}" stroke-width="6"/><path d="M32 39v21" stroke="${c}" stroke-width="6" stroke-linecap="round"/><text x="32" y="32" font-size="16" font-weight="700" text-anchor="middle" fill="${c}">${m.exit || 1}</text>`;
+  const a = MOD_ANGLE[m.modifier || 'straight'] ?? 0;
+  return `<g transform="rotate(${a} 32 36)"><path d="M32 60V14" stroke="${c}" stroke-width="7" stroke-linecap="round"/><path d="M18 26 32 10 46 26" fill="none" stroke="${c}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+}
+const fmtDist = m => m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.max(10, Math.round(m / 10) * 10)} m`;
+
+
+// ================= Speed gauge =================
+const G = { max: 180, warn: 120, a0: 135, sweep: 270, r: 80 };       // arc opens at the bottom
+const gPt = (deg, r) => [100 + r * Math.cos(rad(deg)), 100 + r * Math.sin(rad(deg))];
+(function buildGauge() {
+  const [x0, y0] = gPt(G.a0, G.r), [x1, y1] = gPt(G.a0 + G.sweep, G.r);
+  const d = `M${x0} ${y0} A${G.r} ${G.r} 0 1 1 ${x1} ${y1}`;
+  $('gTrack').setAttribute('d', d); $('gFill').setAttribute('d', d);
+  let html = '';
+  for (let v = 0; v <= G.max; v += 10) {
+    const a = G.a0 + G.sweep * v / G.max, major = v % 30 === 0;
+    const [ax, ay] = gPt(a, major ? 62 : 66), [bx, by] = gPt(a, 70);
+    html += `<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke-width="${major ? 2.4 : 1.2}"/>`;
+    if (major) { const [tx, ty] = gPt(a, 51); html += `<text x="${tx}" y="${ty}">${v}</text>`; }
+  }
+  $('gTicks').innerHTML = html;
+  // coloured zones on the outer ring
+  const arc = (v0, v1, r) => { const [a, b] = [G.a0 + G.sweep * v0 / G.max, G.a0 + G.sweep * v1 / G.max];
+    const [xa, ya] = gPt(a, r), [xb, yb] = gPt(b, r); return `M${xa} ${ya} A${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${xb} ${yb}`; };
+  $('gZones').innerHTML = [[80, 110, '#facc15'], [110, 140, '#fb923c'], [140, 180, '#ef4444']]
+    .map(([a, b, c]) => `<path d="${arc(a, b, G.r)}" stroke="${c}" stroke-width="7" fill="none"/>`).join('');
+  $('gTrack').setAttribute('d', arc(0, 80, G.r));
+  const fr = 74; $('gFill').setAttribute('d', arc(0, G.max, fr));
+  G.len = $('gFill').getTotalLength();
+  $('gFill').style.strokeDasharray = `${G.len} ${G.len}`; $('gFill').style.strokeDashoffset = G.len;
+  $('needle').style.transform = `rotate(${G.a0}deg)`;
+})();
+let shownSpeed = -1;
+function setSpeed(kmh) {
+  const v = Math.round(kmh); if (v === shownSpeed) return; shownSpeed = v;
+  $('speedVal').textContent = v;
+  $('gFill').style.strokeDashoffset = G.len * (1 - Math.min(v, G.max) / G.max);
+  $('gFill').classList.toggle('fast', v > G.warn);
+  $('speedVal').classList.toggle('over', v > G.warn);
+  $('needle').style.transform = `rotate(${G.a0 + G.sweep * Math.min(v, G.max) / G.max}deg)`;
+}
+
+
+// ================= Traffic (estimate until a Neshan key is added) =================
+// Typical Tehran pattern. Iran's week: Sat–Wed working days, Thursday half day, Friday weekend.
+function trafficNow(d = new Date()) {
+  const day = d.getDay(), h = d.getHours() + d.getMinutes() / 60;       // 5 = Fri, 4 = Thu
+  if (day === 5) return h >= 17 && h < 21 ? 'mod' : 'light';
+  const peak = (h >= 7 && h < 9.5) || (h >= 16.5 && h < 20.5);
+  const busy = (h >= 9.5 && h < 16.5) || (h >= 20.5 && h < 22);
+  if (day === 4) return peak ? 'mod' : busy ? 'mod' : 'light';
+  return peak ? 'heavy' : busy ? 'mod' : 'light';
+}
+const TRAFFIC = { light: { label: 'Light', k: 1.0 }, mod: { label: 'Moderate', k: 1.35 }, heavy: { label: 'Heavy', k: 1.8 } };
+
+// ================= Weather (Open-Meteo, free, no key) =================
+const WX = [[[0], '☀️', '🌙'], [[1, 2], '🌤️', '☁️'], [[3], '☁️', '☁️'], [[45, 48], '🌫️', '🌫️'],
+            [[51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82], '🌧️', '🌧️'], [[71, 73, 75, 77, 85, 86], '❄️', '❄️'], [[95, 96, 99], '⛈️', '⛈️']];
+let wxLast = null;
+async function updateWeather() {
+  const here = gps.pos ?? car.pos;
+  if (wxLast && Date.now() - wxLast.t < 10 * 60000 && dist(wxLast.pos, here) < 5000) return;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${here[1].toFixed(3)}&longitude=${here[0].toFixed(3)}&current=temperature_2m,weather_code,is_day`,
+      { signal: AbortSignal.timeout(10000) });
+    const c = (await r.json()).current;
+    const row = WX.find(w => w[0].includes(c.weather_code)) ?? WX[2];
+    $('wxIcon').textContent = c.is_day ? row[1] : row[2];
+    $('wxTemp').textContent = `${Math.round(c.temperature_2m)}°`;
+    $('weather').style.display = 'flex';
+    wxLast = { t: Date.now(), pos: here.slice() };
+  } catch {}
+}
+setTimeout(updateWeather, 3000); setInterval(updateWeather, 60000);
+
+// ================= Turn signals (راهنما): blink before each left/right turn =================
+const SIGNAL_TYPES = new Set(['turn', 'end of road', 'fork', 'off ramp', 'on ramp', 'merge']);
+function autoSignal() {
+  if (nav.mode !== 'nav') return null;
+  const ni = nextStep(), st = nav.route.steps[ni], to = st.start - nav.traveled, m = st.step.maneuver, mod = m.modifier || '';
+  if (!SIGNAL_TYPES.has(m.type) || !/left|right/.test(mod) || to > 120) return null;
+  return mod.includes('left') ? 'left' : 'right';
+}
+// relay "tick" when the lamp turns on, softer "tock" when it turns off (synthesised, no file needed)
+let audio = null;
+const unlockAudio = () => { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); };
+addEventListener('pointerdown', unlockAudio);
+function relayClick(on) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime, len = 0.025;
+  const buf = audio.createBuffer(1, Math.ceil(audio.sampleRate * len), audio.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (d.length * (on ? 0.12 : 0.18)));
+  const src = audio.createBufferSource(); src.buffer = buf;
+  const bp = audio.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = on ? 2600 : 1700; bp.Q.value = 4;
+  const body = audio.createOscillator(); body.frequency.value = on ? 1150 : 820;
+  const bg = audio.createGain(); bg.gain.setValueAtTime(on ? 0.35 : 0.25, t); bg.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+  const g = audio.createGain(); g.gain.value = on ? 0.9 : 0.6;
+  src.connect(bp).connect(g).connect(audio.destination); body.connect(bg).connect(audio.destination);
+  src.start(t); body.start(t); body.stop(t + 0.035);
+}
+function updateSignals(now) {
+  const want = autoSignal(), on = want != null && (now % 700) < 380;     // ≈ 85 blinks a minute
+  if (want === signal && on === signalOn) return;
+  signal = want; signalOn = on;
+  $('sigL').classList.toggle('on', on && signal === 'left');
+  $('sigR').classList.toggle('on', on && signal === 'right');
+  applyLights();
+}
+
+// ================= Speed limit: OpenStreetMap maxspeed, else Iran's usual limit for the road type =================
+const limit = { value: null, est: false, lastPos: null, busy: false, osmPauseUntil: 0 };
+const CLASS_LIMIT = { motorway: 100, trunk: 80, primary: 60, secondary: 60, tertiary: 50, minor: 50, service: 30 };
+function classLimit() {
+  const pt = map.project(car.pos); let best = null;
+  for (const f of map.queryRenderedFeatures([[pt.x - 14, pt.y - 14], [pt.x + 14, pt.y + 14]])) {
+    if (f.sourceLayer !== 'transportation') continue;
+    const v = CLASS_LIMIT[f.properties.class]; if (v != null && (best == null || v > best)) best = v;
+  }
+  return best;
+}
+async function updateLimit() {
+  if (limit.busy || (limit.lastPos && dist(limit.lastPos, car.pos) < 60)) return;
+  limit.busy = true; limit.lastPos = car.pos.slice();
+  let v = null, est = false;
+  if (Date.now() > limit.osmPauseUntil) {
+    try {
+      const q = `[out:json][timeout:8];way(around:20,${car.pos[1]},${car.pos[0]})[highway][maxspeed];out tags 3;`;
+      const r = await fetch('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q), { signal: AbortSignal.timeout(9000) });
+      if (!r.ok) throw 0;
+      const n = (await r.json()).elements.map(e => parseInt(e.tags.maxspeed)).filter(x => x > 0);
+      if (n.length) v = n[0];
+    } catch { limit.osmPauseUntil = Date.now() + 60000; }    // server busy: try again in a minute
+  }
+  if (v == null) { v = classLimit(); est = v != null; }
+  limit.value = v; limit.est = est; limit.busy = false;
+  $('limit').style.display = v ? 'flex' : 'none'; $('limit').classList.toggle('est', est);
+  $('limitVal').textContent = v ?? '–';
+  G.warn = v ?? 120; shownSpeed = -1;
+}
+setInterval(() => { if (map.isStyleLoaded()) updateLimit(); }, 3000);
+
+// ================= Main loop =================
+let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
+let simSpeed = 0, last = performance.now(), lastLine = 0;
+function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); }
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  let speedKmh = 0, targetBearing = car.bearing;
+
+  if (nav.mode === 'nav' && nav.sim) {                 // demo drive along the route
+    const ni = nextStep(), toTurn = nav.route.steps[ni].start - nav.traveled;
+    const target = nav.traveled >= nav.route.total ? 0 : (toTurn < 60 ? 22 : 50);
+    simSpeed += (target - simSpeed) * Math.min(1, dt * 1.5);
+    nav.traveled = Math.min(nav.route.total, nav.traveled + simSpeed / 3.6 * dt * mult);
+    const p = pointAt(nav.traveled + 0.01);
+    car.pos = p.pos; targetBearing = p.bearing; speedKmh = simSpeed;
+  } else if (gps.pos) {                                // real GPS: glide toward the latest fix
+    const k = Math.min(1, dt * 3);
+    const tgt = (nav.mode === 'nav' && gps.snapped) || gps.pos;
+    car.pos = [car.pos[0] + (tgt[0] - car.pos[0]) * k, car.pos[1] + (tgt[1] - car.pos[1]) * k];
+    const moving = gps.speed > 1.5;
+    if (nav.mode === 'nav' && (!moving || gps.heading == null)) targetBearing = pointAt(nav.traveled + 0.01).bearing;  // stopped: face along the route
+    else if (gps.heading != null) targetBearing = gps.heading;
+    speedKmh = gps.speed * 3.6;
+  }
+  const prevBearing = car.bearing;
+  car.bearing += angDiff(car.bearing, targetBearing) * Math.min(1, dt * 6);
+  updateWheels(dt, speedKmh / 3.6, dt > 0 ? angDiff(prevBearing, car.bearing) / dt : 0);
+  shownBearing += angDiff(shownBearing, car.bearing) * Math.min(1, dt * 2.5);
+
+  const k2 = Math.min(1, dt * 4);
+  camPitch += ((is3D ? 60 : 0) - camPitch) * k2;
+  camZoom += ((is3D ? ZOOM_3D : ZOOM_2D) - camZoom) * k2;
+  if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
+  else map.triggerRepaint();
+
+  setSpeed(speedKmh);
+  if (nav.mode === 'nav') updateNavUI(now);
+  updateSignals(now);
+  updateArrows(now);
+  requestAnimationFrame(tick);
+}
+function nextStep() {
+  const s = nav.route.steps;
+  for (let i = 0; i < s.length; i++) if (s[i].start > nav.traveled + 1) return i;
+  return s.length - 1;
+}
+function updateNavUI(now) {
+  const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
+  $('turnIcon').innerHTML = arrowSVG(st);
+  $('turnDist').textContent = fmtDist(toTurn);
+  $('turnText').textContent = actionText(st);
+  $('turnStreet').textContent = streetOf(st);
+  $('turnDest').textContent = nav.destName ? '→ ' + nav.destName : '';
+  const after = r.steps[ni + 1];
+  if (after && toTurn < 300 && after.start - r.steps[ni].start < 250) { $('then').style.display = 'block'; $('then').textContent = 'Then: ' + describe(after.step); }
+  else $('then').style.display = 'none';
+  const tr = trafficNow(), left = Math.max(0, r.total - nav.traveled), secLeft = r.duration * (left / r.total) * TRAFFIC[tr].k;
+  $('trafficVal').textContent = TRAFFIC[tr].label; $('trafficVal').className = tr;
+  $('remDist').textContent = (left / 1000).toFixed(1);
+  $('remTime').textContent = Math.ceil(secLeft / 60);
+  $('etaVal').textContent = new Date(Date.now() + secLeft * 1000).toTimeString().slice(0, 5);
+  if (now - lastLine > 400) {
+    lastLine = now;
+    const p = pointAt(nav.traveled + 0.01);
+    map.getSource('route-left')?.setData(remainingRouteFC());
+  }
+  if (left < 20) {                                     // arrived
+    if (!nav.arrivedAt) nav.arrivedAt = now;
+    else if (now - nav.arrivedAt > 6000) endRoute();
+  }
+}
+
+// ================= Start =================
+map.on('style.load', () => { tuneStyle(); addOverlays(); setPad(); });
+// loader stays until the map AND the car are ready, then fades into the app
+const ready = { map: false, car: false }, loaderStart = performance.now();
+function maybeReveal() {
+  if (!ready.map || !ready.car || maybeReveal.done) return;
+  maybeReveal.done = true;
+  try { window.XANavAndroid?.started?.(); } catch (e) {}
+  setTimeout(() => { $('loading').classList.add('done'); setTimeout(() => $('loading').remove(), 700); },
+             Math.max(0, 1200 - (performance.now() - loaderStart)));
+}
+setTimeout(() => { ready.car = true; maybeReveal(); }, 12000);        // never stuck on the loader
+map.on('error', e => { window.__xErr.push('map: ' + (e?.error?.message || e?.error || 'error')); });
+map.once('styledata', () => { window.__xMap = 'style loaded, waiting for tiles'; });
+let ticking = false; const startTick = () => { if (!ticking) { ticking = true; requestAnimationFrame(tick); } };
+setTimeout(() => { if (!ready.map) { ready.map = true; ready.car = true; maybeReveal(); startTick(); } }, 25000);
+map.once('load', () => { window.__xMap = 'ready'; ready.map = true; maybeReveal(); startTick(); });
+window.addEventListener('resize', setPad);
+setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 5); }, 1000);
+$('clock').textContent = new Date().toTimeString().slice(0, 5);
+
+function setNight(v) {
+  if (v === night) return;
+  night = v; document.body.classList.toggle('night', night);
+  map.setStyle(STYLE_URL, { diff: false });
+  applyLights();
+}
+function autoTheme() {                                  // follow real sunset / sunrise where the car is
+  if (manualTheme) return;
+  setNight(sunAltitude(car.pos[1], car.pos[0]) < -0.83);
+}
+setInterval(autoTheme, 60000);
+
+// ================= Saved places (Home / Office) =================
+const PLACES = {
+  home: { name: 'برج دوقلوی رزت', pos: null },                           // not in OpenStreetMap yet: set it once from the map
+  work: { name: 'ولیعصر، کوچه کوزه‌گر', pos: [51.41234, 35.73102] },
+};
+try { const saved = JSON.parse(localStorage.getItem('xanav.places') || '{}');
+  for (const k in saved) if (PLACES[k] && saved[k]) PLACES[k].pos = saved[k]; } catch {}
+let picking = null;
+function refreshPlaceButtons() {
+  for (const [k, id] of [['home', 'homeBtn'], ['work', 'workBtn']]) {
+    $(id).classList.toggle('unset', !PLACES[k].pos); $(id).classList.toggle('picking', picking === k);
+  }
+}
+function placeButton(k) {
+  if (picking === k) { picking = null; endRoute(); refreshPlaceButtons(); return; }
+  if (!PLACES[k].pos) {
+    picking = k; refreshPlaceButtons();
+    $('hint').textContent = `Tap the map on ${PLACES[k].name}`; $('hint').style.display = 'block';
+    return;
+  }
+  startRoute(PLACES[k].pos, { name: (k === 'home' ? 'Home · ' : 'Office · ') + PLACES[k].name });
+}
+function savePlace(k, pos) {
+  PLACES[k].pos = pos;
+  try { const o = {}; for (const kk in PLACES) o[kk] = PLACES[kk].pos; localStorage.setItem('xanav.places', JSON.stringify(o)); } catch {}
+  picking = null; refreshPlaceButtons();
+}
+$('homeBtn').onclick = () => placeButton('home');
+$('workBtn').onclick = () => placeButton('work');
+let holdTimer = null;                                    // long-press a place button to set it again
+for (const [k, id] of [['home', 'homeBtn'], ['work', 'workBtn']]) {
+  $(id).addEventListener('pointerdown', () => { holdTimer = setTimeout(() => { PLACES[k].pos = null; placeButton(k); }, 900); });
+  $(id).addEventListener('pointerup', () => clearTimeout(holdTimer));
+}
+refreshPlaceButtons();
+
+async function reverseName(pos) {                    // map tap: look up a readable address
+  try {
+    const f = (await (await fetch(`https://photon.komoot.io/reverse?lat=${pos[1]}&lon=${pos[0]}&limit=1`)).json()).features[0];
+    if (!f || !nav.dest || dist(nav.dest, pos) > 30) return;
+    const p = f.properties;
+    nav.destName = p.name || [p.street, p.housenumber].filter(Boolean).join(' ') || p.district || p.city || '';
+  } catch {}
+}
+
+// ================= Search (Photon / OpenStreetMap, results near you first) =================
+let searchAbort = null, searchTimer = null;
+const ICONS = { cafe: '☕', restaurant: '🍽️', fuel: '⛽', hospital: '🏥', pharmacy: '💊', school: '🏫', university: '🎓', bank: '🏦',
+  atm: '🏧', parking: '🅿️', mall: '🛍️', supermarket: '🛒', hotel: '🏨', mosque: '🕌', park: '🌳', station: '🚉', stop: '🚌', monument: '🗼' };
+function openSearch() {
+  $('searchPanel').classList.add('open'); $('searchInput').value = ''; showQuick();
+  setTimeout(() => $('searchInput').focus(), 50);
+}
+function closeSearch() { $('searchPanel').classList.remove('open'); $('searchInput').blur(); }
+function row(icon, name, sub, km, onPick) {
+  const d = document.createElement('div'); d.className = 'res';
+  d.innerHTML = `<div class="ic">${icon}</div><div class="tx"><div class="nm"></div><div class="sub"></div></div><div class="km">${km ?? ''}</div>`;
+  d.querySelector('.nm').textContent = name; d.querySelector('.sub').textContent = sub || '';
+  d.onclick = onPick; return d;
+}
+function showQuick() {
+  const box = $('results'); box.innerHTML = '';
+  for (const [k, ic] of [['home', '🏠'], ['work', '💼']]) {
+    const pl = PLACES[k];
+    box.appendChild(row(ic, k === 'home' ? 'Home' : 'Office', pl.name + (pl.pos ? '' : ' — tap to set on the map'), null, () => { closeSearch(); placeButton(k); }));
+  }
+}
+async function runSearch(q) {
+  searchAbort?.abort(); searchAbort = new AbortController();
+  const here = gps.pos ?? car.pos, box = $('results');
+  try {
+    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[1]}&lon=${here[0]}&limit=12`;
+    const feats = (await (await fetch(url, { signal: searchAbort.signal })).json()).features;
+    box.innerHTML = ''; const seen = new Set();
+    for (const f of feats) {
+      const p = f.properties, c = f.geometry.coordinates, key = (p.name || '') + c.map(n => n.toFixed(3)).join();
+      if (seen.has(key)) continue; seen.add(key);
+      const name = p.name || [p.street, p.housenumber].filter(Boolean).join(' ') || p.city || '—';
+      const sub = [p.street && p.street !== name ? p.street : null, p.district, p.city, p.state !== p.city ? p.state : null].filter(Boolean).join('، ');
+      const km = dist(here, c) / 1000;
+      box.appendChild(row(ICONS[p.osm_value] || '📍', name, sub, km < 10 ? km.toFixed(1) + ' km' : Math.round(km) + ' km',
+        () => { closeSearch(); startRoute(c, { name }); }));
+    }
+    if (!box.children.length) box.innerHTML = '<div class="res empty">No places found</div>';
+  } catch (e) { if (e.name !== 'AbortError') box.innerHTML = '<div class="res empty">Search needs internet</div>'; }
+}
+$('searchInput').addEventListener('input', e => {
+  clearTimeout(searchTimer); const q = e.target.value.trim();
+  if (q.length < 2) { searchAbort?.abort(); return showQuick(); }
+  searchTimer = setTimeout(() => runSearch(q), 300);
+});
+$('searchInput').addEventListener('keydown', e => { if (e.key === 'Escape') closeSearch(); if (e.key === 'Enter') $('results').querySelector('.res:not(.empty)')?.click(); });
+$('searchClose').onclick = closeSearch;
+$('searchBtn').onclick = openSearch;
+$('hint').onclick = () => { if (nav.mode === 'free' && !picking) openSearch(); };
+
+// ================= Now playing =================
+// Visualiser: 24 bars round the record. Each bar is a frequency band (bass → mids → highs);
+// colour = band (green → teal → cyan), brightness = loudness, loud peaks flash lime.
+// Android will feed real levels with setAudioLevels([...24 values 0..1]); the preview simulates music.
+const BARS = 24, levels = new Float32Array(BARS), shown = new Float32Array(BARS);
+let realLevelsAt = 0;
+window.setAudioLevels = arr => { for (let i = 0; i < BARS; i++) levels[i] = Math.max(0, Math.min(1, arr[i] ?? 0)); realLevelsAt = performance.now(); };
+const bandOf = i => Math.abs(i - BARS / 2) / (BARS / 2);   // 0 = bass (bottom), 1 = highs (top)
+function simulateLevels(t) {
+  const beat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 2 * 1.9)), 6);        // ~114 bpm kick
+  for (let i = 0; i < BARS; i++) {
+    const b = bandOf(i), wob = 0.5 + 0.5 * Math.sin(t * (3 + b * 9) + i * 1.7) * Math.sin(t * (1.3 + b * 2.1) + i);
+    levels[i] = Math.min(1, (1 - b) * beat * 0.85 + 0.15 + wob * (0.25 + b * 0.35) + Math.random() * 0.08);
+  }
+}
+let lastViz = 0;
+function drawVisualiser(now) {
+  requestAnimationFrame(drawVisualiser);
+  if (now - lastViz < 33) return; lastViz = now;                                 // 30 fps is plenty
+  if (!$('mArt').classList.contains('nocover') || $('music').style.display === 'none') return;
+  const playing = music.playing;
+  if (playing && now - realLevelsAt > 500) simulateLevels(now / 1000);
+  const bars = $('ring').children;
+  for (let i = 0; i < BARS; i++) {
+    const target = playing ? levels[i] : 0.12;
+    shown[i] += (target - shown[i]) * (target > shown[i] ? 0.6 : 0.18);           // fast attack, slow fall
+    const v = shown[i], b = bandOf(i);
+    const hue = v > 0.85 ? 95 - (v - 0.85) * 60 : 135 + b * 60;                    // peaks → lime, else green→cyan by band
+    const light = 22 + v * 48, sat = 70 + v * 25;
+    const rect = bars[i].firstElementChild;
+    rect.style.transform = `scaleY(${(0.1 + v * v * 1.15).toFixed(3)})`;     // quiet = short, loud = long
+    rect.style.fill = `hsl(${hue.toFixed(0)} ${sat.toFixed(0)}% ${light.toFixed(0)}%)`;
+    rect.style.filter = v > 0.7 ? `drop-shadow(0 0 ${((v - 0.7) * 6).toFixed(1)}px hsl(${hue.toFixed(0)} 90% 60%))` : '';
+  }
+}
+requestAnimationFrame(drawVisualiser);
+
+function fitLine(id) {                                 // long names glide from their first word to their last and back
+  const box = $(id), span = box.firstElementChild;
+  const rtl = /[؀-ۿ]/.test(span.textContent);
+  box.dir = rtl ? 'rtl' : 'ltr'; span.dir = rtl ? 'rtl' : 'ltr';
+  box.classList.remove('scroll'); span.style.transform = '';
+  const over = span.scrollWidth - box.clientWidth;
+  box.style.textAlign = 'center';
+  if (over <= 2) return;                               // fits: just centre it
+  box.style.textAlign = 'start';                       // start where the text starts (right for Persian)
+  const shift = over + 6;
+  span.style.setProperty('--shift', `${rtl ? shift : -shift}px`);
+  span.style.setProperty('--dur', `${Math.max(5, shift / 28 + 3)}s`);
+  box.classList.add('scroll');
+}
+// In the Android app this is filled from the head unit's media session (BT Music or any player).
+// In the browser preview it shows a sample so the layout can be judged.
+const music = { playing: true };
+function setNowPlaying({ title, artist, art, source } = {}) {
+  if (!title) { $('music').style.display = 'none'; return; }
+  $('music').style.display = 'flex'; $('mTitle').textContent = title; $('mArtist').textContent = artist || '';
+  $('mArtist').textContent = [artist, source || 'Bluetooth'].filter(Boolean).join(' · ');
+  $('mArt').style.backgroundImage = art ? `url(${art})` : ''; $('mArt').classList.toggle('nocover', !art);
+  $('mBlur').style.backgroundImage = art ? `url(${art})` : 'radial-gradient(circle at 25% 30%, #c2369a, transparent 60%), radial-gradient(circle at 80% 75%, #5b3df0, transparent 60%)';
+  requestAnimationFrame(() => { fitLine('mTitleBox'); fitLine('mArtistBox'); });
+}
+window.setNowPlaying = setNowPlaying;
+window.setMusicPlaying = (p) => { music.playing = !!p; $('music').classList.toggle('paused', !music.playing);
+  $('mPlay').innerHTML = music.playing ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>' : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>'; };                 // the Android side will call this
+$('mPlay').onclick = () => {
+  music.playing = !music.playing;
+  $('music').classList.toggle('paused', !music.playing);
+  $('mPlay').innerHTML = music.playing ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
+                                       : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
+  window.XANavAndroid?.media?.(music.playing ? 'play' : 'pause');
+};
+$('mPrev').onclick = () => window.XANavAndroid?.media?.('previous');
+$('mNext').onclick = () => window.XANavAndroid?.media?.('next');
+function sampleCover() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 256, 256); gr.addColorStop(0, '#ff7a59'); gr.addColorStop(0.5, '#c2369a'); gr.addColorStop(1, '#3b2a8f');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(128, 128, 70, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#1b1b1f'; g.beginPath(); g.arc(128, 128, 62, 0, Math.PI * 2); g.fill();
+  g.fillStyle = gr; g.beginPath(); g.arc(128, 128, 20, 0, Math.PI * 2); g.fill();
+  return c.toDataURL();
+}
+setNowPlaying(window.XANavAndroid ? {} : { title: 'یک آهنگ با نامی خیلی طولانی برای دیدن حرکت متن (پیش‌نمایش)', artist: 'Artist name', source: 'Bluetooth' });
+
+$('credit').onclick = () => $('credit').classList.toggle('open');
+
+// ================= In-app updates (the Android side checks GitHub Releases) =================
+window.showUpdate = (u) => {
+  $('updText').textContent = `⬆  XANav ${u.version} is ready`;
+  $('updBtn').style.display = ''; $('updBtn').disabled = false; $('update').style.display = 'flex';
+};
+window.updateStatus = (t) => { $('updText').textContent = t; $('update').style.display = 'flex';
+  $('updBtn').style.display = /Downloading|Installing/.test(t) ? 'none' : ''; };
+$('updBtn').onclick = () => { $('updText').textContent = 'Starting download…'; $('updBtn').style.display = 'none'; window.XANavAndroid?.installUpdate?.(); };
+$('updLater').onclick = () => { $('update').style.display = 'none'; };
+
+// ================= Controls =================
+map.on('click', e => {
+  const pos = [e.lngLat.lng, e.lngLat.lat];
+  if (picking) { savePlace(picking, pos); }
+  startRoute(pos, { sim: false });
+});
+map.on('dragstart', () => { follow = false; $('recenter').style.display = 'flex'; });
+$('recenter').onclick = goFollow;
+$('locBtn').onclick = () => { if (!nav.sim && gps.pos) car.pos = gps.pos.slice(); goFollow(); };
+$('endBtn').onclick = endRoute;
+$('view3d').onclick = () => { is3D = !is3D; $('view3d').textContent = is3D ? '3D' : '2D'; };
+function setSimButton() { $('simBtn').classList.toggle('on', nav.sim); }
+$('simBtn').onclick = () => {
+  if (nav.sim) return endRoute();
+  if (nav.dest) startRoute(nav.dest, { sim: true, from: gps.pos ?? car.pos });
+  else startRoute(DEMO_END, { sim: true, from: FALLBACK, name: 'برج میلاد' });
+};
+$('fastBtn').onclick = () => { mult = mult === 1 ? 4 : mult === 4 ? 10 : 1; $('fastBtn').textContent = mult + '×'; $('fastBtn').classList.toggle('on', mult > 1); };
+$('nightBtn').onclick = () => {
+  manualTheme = true; setNight(!night);
+};
+</script>
+</body>
+</html>

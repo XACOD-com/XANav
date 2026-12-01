@@ -1,0 +1,16 @@
+# build outputs
+XANav.apk
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/web/
+android/app/src/main/assets/iran.pmtiles
+tools/node_modules/
+tools/.build/
+offline-build/
+# signing secrets never go in the repo
+*.jks
+*.keystore
+keystore.properties
+.DS_Store

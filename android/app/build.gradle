@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// Version comes from the release tag (v1.2.3 -> 1.2.3); local builds default to 1.0.0.
+def xanavVersion = (project.findProperty('xanavVersion') ?: System.getenv('XANAV_VERSION') ?: '1.0.0').toString().replaceFirst('^v', '')
+def parts = xanavVersion.tokenize('.').collect { it.replaceAll('[^0-9]', '') ?: '0' }.collect { it as int } + [0, 0, 0]
+def xanavCode = parts[0] * 10000 + parts[1] * 100 + parts[2]
+
+// Release key: from CI secrets (env) or ~/.xanav/keystore.properties on the build Mac. Never in the repo.
+def ks = new Properties()
+def ksFile = new File(System.getProperty('user.home'), '.xanav/keystore.properties')
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+def ksPath = System.getenv('XANAV_KEYSTORE') ?: ks.getProperty('storeFile')
+
+android {
+    namespace 'com.xacod.xanav'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.xacod.xanav'
+        minSdk 21                 // old head units
+        targetSdk 34
+        versionCode xanavCode
+        versionName xanavVersion
+    }
+    signingConfigs {
+        release {
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv('XANAV_KEYSTORE_PASSWORD') ?: ks.getProperty('storePassword')
+                keyAlias System.getenv('XANAV_KEY_ALIAS') ?: ks.getProperty('keyAlias', 'xanav')
+                keyPassword System.getenv('XANAV_KEY_PASSWORD') ?: ks.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ksPath ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
+    androidResources { noCompress += ['glb', 'pbf', 'png', 'js', 'pmtiles'] }   // pmtiles is read in place
+}
