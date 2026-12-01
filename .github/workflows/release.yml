@@ -1,6 +1,7 @@
 name: Release APK
 
-# Push a tag like v1.0.1 → GitHub builds XANav.apk and publishes it as a release.
+# The APK is built and signed on the XACOD build Mac (the signing key never leaves it) and pushed
+# to the `apk` branch by tools/release.py. Pushing the version tag then publishes it here as a release.
 # Cars running XANav see the new version and update in-app.
 on:
   push:
@@ -10,29 +11,18 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
-      - name: Install bundler
-        run: npm ci --prefix tools
-      - name: Signing key
-        run: echo "${{ secrets.XANAV_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/xanav.jks"
-      - name: Build APK
-        env:
-          XANAV_VERSION: ${{ github.ref_name }}
-          XANAV_KEYSTORE: ${{ runner.temp }}/xanav.jks
-          XANAV_KEYSTORE_PASSWORD: ${{ secrets.XANAV_KEYSTORE_PASSWORD }}
-          XANAV_KEY_ALIAS: xanav
-          XANAV_KEY_PASSWORD: ${{ secrets.XANAV_KEYSTORE_PASSWORD }}
-        run: python3 tools/build_android.py
+        with: { ref: apk }
+      - name: Check the APK belongs to this tag
+        run: |
+          test -f XANav.apk
+          grep -qx "${GITHUB_REF_NAME#v}" VERSION || { echo "apk branch holds $(cat VERSION), tag is $GITHUB_REF_NAME"; exit 1; }
       - name: Publish release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          gh release create "${{ github.ref_name }}" XANav.apk \
-            --title "XANav ${{ github.ref_name }}" \
+          gh release create "$GITHUB_REF_NAME" XANav.apk -R "$GITHUB_REPOSITORY" \
+            --title "XANav $GITHUB_REF_NAME" \
             --notes "Update from the app: XANav shows “New version” and installs it with one tap."

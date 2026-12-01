@@ -16,8 +16,11 @@ python3 tools/build_android.py   # → XANav.apk
 ```
 
 ## Release
-Push a tag (`git tag v1.0.1 && git push origin v1.0.1`). GitHub Actions builds and publishes
-`XANav.apk`; installed apps find it and update themselves.
+```
+python3 tools/release.py 1.0.1
+```
+Builds and signs `XANav.apk` on the build Mac (the signing key never leaves it), pushes it to the
+`apk` branch and tags `v1.0.1`; GitHub Actions publishes the release and installed apps update themselves.
 
 ## Credits
 Map data © OpenStreetMap contributors · tiles by OpenMapTiles / OpenFreeMap · MapLibre GL JS · three.js
