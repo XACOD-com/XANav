@@ -113,6 +113,7 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 log("page finished " + url);
                 pageReady = true;
+                pushNetStats();
                 startGps();
                 ui.postDelayed(MainActivity.this::startMedia, 4000);
             }
@@ -343,6 +344,15 @@ public class MainActivity extends Activity {
             boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
             js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(" + playing + ")");
         } catch (Exception ignored) { }
+    }
+
+    // ---------------------------------------------------------------- live download status for the loader / map chip
+    private int sentStats = -1;
+    private void pushNetStats() {
+        if (isFinishing()) return;
+        int v = tiles.version();
+        if (v != sentStats) { sentStats = v; js("window.xNet&&xNet(" + tiles.statsJson() + ")"); }
+        ui.postDelayed(this::pushNetStats, appStarted ? 2000 : 600);
     }
 
     // ---------------------------------------------------------------- page <-> Android

@@ -62,48 +62,128 @@ class TileCache {
         try { NetworkInfo i = net.getActiveNetworkInfo(); return i != null && i.isConnected(); } catch (Exception e) { return true; }
     }
 
+    /** Map servers this cache answers for: OpenFreeMap (main) + free backup servers used when it is unreachable. */
     static boolean handles(String host) {
-        return host != null && host.endsWith("openfreemap.org");
+        return host != null && (host.endsWith("openfreemap.org") || host.endsWith("tile.openstreetmap.fr")
+                || host.equals("tile.openstreetmap.org") || host.equals("maps.wikimedia.org"));
     }
 
+    // ---------------------------------------------------------------- per-server health + live counters
+    private static final class Stat { int net, cache, fail; long bytes; String err = ""; int streak; long blockedUntil; }
+    private final Map<String, Stat> stats = new java.util.LinkedHashMap<>();
+    private volatile int version;
+    private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+
+    private synchronized Stat stat(String host) { Stat x = stats.get(host); if (x == null) { x = new Stat(); stats.put(host, x); } return x; }
+    private synchronized void hit(String host, boolean fromNet, long bytes) {
+        Stat x = stat(host); if (fromNet) { x.net++; x.bytes += bytes; x.streak = 0; } else x.cache++; version++;
+    }
+    private synchronized void miss(String host, String why) {
+        Stat x = stat(host); x.fail++; x.err = why; version++;
+        // a server that keeps failing is skipped for 20 s, so stuck requests never pile up (and never block the app's own files)
+        if (++x.streak >= 4) { x.blockedUntil = System.currentTimeMillis() + 20000; x.streak = 2; }
+    }
+    private synchronized boolean blocked(String host) { Stat x = stats.get(host); return x != null && x.blockedUntil > System.currentTimeMillis(); }
+
+    int version() { return version; }
+
+    /** {"online":true,"type":"WIFI","hosts":{"tiles.openfreemap.org":{"net":3,"cache":10,"fail":0,"kb":120,"err":""}}} */
+    synchronized String statsJson() {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(), h = new org.json.JSONObject();
+            NetworkInfo i = null; try { i = net.getActiveNetworkInfo(); } catch (Exception ignored) { }
+            o.put("online", i != null && i.isConnected());
+            o.put("type", i == null ? "" : i.getTypeName());
+            for (Map.Entry<String, Stat> e : stats.entrySet()) {
+                Stat x = e.getValue(); org.json.JSONObject j = new org.json.JSONObject();
+                j.put("net", x.net); j.put("cache", x.cache); j.put("fail", x.fail); j.put("kb", x.bytes / 1024); j.put("err", x.err);
+                j.put("blocked", x.blockedUntil > System.currentTimeMillis());
+                h.put(e.getKey(), j);
+            }
+            o.put("hosts", h);
+            return o.toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    private static String host(String url) { try { return new URL(url).getHost(); } catch (Exception e) { return "?"; } }
+
     WebResourceResponse get(String url) {
+        String host = host(url);
         boolean immutable = url.matches(".*\\.(pbf|mvt|png|webp|jpg)(\\?.*)?$") || url.contains("/fonts/") || url.contains("/sprites/");
+        boolean style = url.contains("/styles/");
         // 1) Iran vector tiles straight from the offline map file
         if (iran != null) {
             Matcher m = VECTOR_TILE.matcher(url);
             if (m.find()) {
                 try {
                     byte[] t = iran.tile(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
-                    if (t != null) return response(t, "application/x-protobuf", url);
+                    if (t != null) { hit(host, false, 0); return response(t, "application/x-protobuf", url); }
                 } catch (Exception ignored) { }
             }
         }
         File f = new File(dir, hash(url));
         File meta = new File(dir, hash(url) + ".t");
-        if (immutable && f.exists()) return serve(f, meta);
-        if (immutable) { WebResourceResponse s = seed(url); if (s != null) return s; }   // 2) bundled icons / fonts
-        if (!online()) {                                                              // offline: no waiting on timeouts
-            if (f.exists()) return serve(f, meta);
+        // 2) saved copy first for tiles, fonts, icons and the style itself (style is refreshed in the background)
+        if ((immutable || style) && f.exists()) { hit(host, false, 0); if (style) refreshLater(url, f, meta); return serve(f, meta); }
+        if (immutable || style) { WebResourceResponse s = seed(url); if (s != null) { hit(host, false, 0); if (style) refreshLater(url, f, meta); return s; } }
+        if (!online() || blocked(host)) {                                             // offline / server not answering: no waiting
+            if (!online()) miss(host, "no internet"); else synchronized (this) { stat(host).fail++; version++; }
+            if (f.exists()) { hit(host, false, 0); return serve(f, meta); }
             WebResourceResponse s = seed(url); return s != null ? s : empty(404);
         }
+        // 3) internet, with a hard deadline (covers slow DNS and filtered connections that just hang)
         try {
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(immutable ? 8000 : 4000);
-            c.setReadTimeout(12000);
-            c.setRequestProperty("User-Agent", "XANav/1.0");
-            int code = c.getResponseCode();
-            if (code == 200) {
-                byte[] body = read(c.getInputStream());
-                String type = c.getContentType();
-                write(f, body);
-                write(meta, (type == null ? "" : type).getBytes("UTF-8"));
-                return response(body, type, url);
+            byte[][] got = pool.submit(() -> download(url, immutable)).get(immutable ? 9 : 6, java.util.concurrent.TimeUnit.SECONDS);
+            if (got != null) {
+                String type = new String(got[1], "UTF-8");
+                write(f, got[0]); write(meta, got[1]);
+                hit(host, true, got[0].length);
+                return response(got[0], type, url);
             }
-            if (code == 204 || code == 404) return empty(code);
-        } catch (Exception ignored) { /* offline: fall through to the cache */ }
+            synchronized (this) { stat(host).streak = 0; }
+            return empty(404);                                                      // server answered: tile simply does not exist
+        } catch (java.util.concurrent.TimeoutException e) { miss(host, "timeout");
+        } catch (java.util.concurrent.ExecutionException e) { miss(host, shortErr(e.getCause()));
+        } catch (Exception e) { miss(host, shortErr(e)); }
         if (f.exists()) return serve(f, meta);
         WebResourceResponse s = seed(url);
         return s != null ? s : empty(404);
+    }
+
+    private static String shortErr(Throwable t) {
+        if (t == null) return "error";
+        String n = t.getClass().getSimpleName().replace("Exception", "");
+        if (t instanceof java.net.UnknownHostException) return "DNS failed";
+        if (t instanceof java.net.SocketTimeoutException) return "timeout";
+        if (t instanceof javax.net.ssl.SSLException) return "secure connection cut";
+        if (t instanceof java.net.ConnectException) return "connection refused";
+        return n.isEmpty() ? "error" : n;
+    }
+
+    /** body + content type, null for 204/404; throws for anything else. */
+    private static byte[][] download(String url, boolean immutable) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(immutable ? 7000 : 5000);
+        c.setReadTimeout(8000);
+        c.setRequestProperty("User-Agent", "XANav/1.0 (car navigation)");
+        int code = c.getResponseCode();
+        if (code == 200) {
+            byte[] body = read(c.getInputStream());
+            String type = c.getContentType();
+            String mime = type == null ? "" : type;
+            if (mime.startsWith("text/html")) throw new java.io.IOException("filtered");   // an ISP block page, not map data
+            return new byte[][]{ body, mime.getBytes("UTF-8") };
+        }
+        if (code == 204 || code == 404) return null;
+        throw new java.io.IOException("HTTP " + code);
+    }
+
+    private final java.util.Set<String> refreshing = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private void refreshLater(String url, File f, File meta) {
+        if (!online() || !refreshing.add(url)) return;
+        pool.submit(() -> {
+            try { byte[][] got = download(url, false); if (got != null) { write(f, got[0]); write(meta, got[1]); } } catch (Exception ignored) { }
+        });
     }
 
     /** Style, tile index, icons and fonts shipped inside the APK (tools/fetch_offline_seed.py). */
