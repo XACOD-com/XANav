@@ -35,12 +35,12 @@
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; user-select: none; -webkit-user-select: none; }
   button { font-family: inherit; color: inherit; }
 
-  #app { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr 12vh; }
+  #app { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr 12vh; }
 
   /* ---------- Speed card ---------- */
   #speedCard { position: absolute; left: 2.4vh; bottom: 2.4vh; width: 27vh; height: 27vh; border-radius: 50%;
     background: var(--card); box-shadow: var(--shadow); z-index: 2; }
-  #gauge { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #gauge { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
   #gTrack { stroke: var(--line); }
   #needle { transform-box: view-box; transform-origin: 100px 100px; transition: transform .35s cubic-bezier(.3,.7,.4,1); filter: drop-shadow(0 0 2px rgba(255,74,28,.6)); }
   #hub { fill: var(--text); stroke: #ff4a1c; stroke-width: 2.5; }
@@ -73,9 +73,9 @@
 
   /* ---------- Right: map ---------- */
   #mapWrap { grid-row: 1; grid-column: 1; position: relative; overflow: hidden; }
-  #map { position: absolute; inset: 0; }
+  #map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
 
-  #turn { position: absolute; top: 2.4vh; left: 2.4vh; width: min(58%, 62vh); background: var(--card);
+  #turn { position: absolute; top: 2.4vh; left: 2.4vh; width: 62vh; max-width: 58%; background: var(--card);
     border-radius: 2.6vh; box-shadow: var(--shadow); padding: 2.2vh 2.6vh; display: none; gap: 2.4vh; align-items: center; }
   #turn svg { width: 10vh; height: 10vh; flex: none; }
   #turnDist { font-size: 6.4vh; font-weight: 700; line-height: 1; }
@@ -96,8 +96,8 @@
   #signals svg.on { fill: #22c55e; opacity: 1; filter: drop-shadow(0 0 1vh rgba(34,197,94,.8)); }
   #music { position: absolute; top: 2.4vh; right: 14vh; width: 37vh; background: rgba(20,18,26,.94); color: #f4f2f8; border-radius: 2.8vh; box-shadow: var(--shadow);
     display: flex; flex-direction: column; align-items: stretch; padding: 1.6vh 1.8vh 1.4vh; gap: 1vh; z-index: 3; overflow: hidden; isolation: isolate; }
-  #mBlur { position: absolute; inset: -20%; background-size: cover; background-position: center; filter: blur(4vh) saturate(1.5); opacity: .55; z-index: -1; }
-  #mArt { position: relative; width: 100%; align-self: stretch; aspect-ratio: 5 / 4; border-radius: 1.8vh; background: linear-gradient(135deg, #6d5dfc, #e05297) center / cover;
+  #mBlur { position: absolute; top: -20%; right: -20%; bottom: -20%; left: -20%; background-size: cover; background-position: center; filter: blur(4vh) saturate(1.5); opacity: .55; z-index: -1; }
+  #mArt { position: relative; width: 100%; align-self: stretch; height: 26.7vh; flex: none; border-radius: 1.8vh; background: linear-gradient(135deg, #6d5dfc, #e05297) center / cover;
     box-shadow: 0 0.6vh 2vh rgba(0,0,0,.3); color: #fff; font-size: 9vh; display: flex; align-items: center; justify-content: center; }
   #mText { text-align: center; font-family: Vazirmatn, system-ui, sans-serif; min-width: 0; }
   .mLine { overflow: hidden; white-space: nowrap; }
@@ -133,7 +133,20 @@
   #limitVal { font-size: 4.4vh; font-weight: 800; color: #111; letter-spacing: -0.2vh; }
   #limit.est { opacity: 0.8; }
   #limit.est::after { content: '≈'; position: absolute; bottom: -3.4vh; font-size: 2.6vh; color: var(--muted); }
-  #searchPanel { position: absolute; inset: 0; background: var(--bg); z-index: 5; display: none; flex-direction: column; padding: 2.4vh; gap: 1.6vh; }
+  /* spacing for older engines without flex gap (html.nogap is set by a feature check) */
+  .nogap #turn > * + *, .nogap .res > * + * { margin-left: 2.2vh; }
+  .nogap #turnTop > * + * { margin-left: 1.4vh; }
+  .nogap #trip > * + * { margin-left: 3.4vh; }
+  .nogap #dock > * + * { margin-left: 1vh; }
+  .nogap .dockBtn > * + * { margin-left: 1.2vh; }
+  .nogap #mapBtns > * + * { margin-top: 1.6vh; }
+  .nogap #music > * + * { margin-top: 1vh; }
+  .nogap #mCtrl > * + * { margin-left: 3vh; }
+  .nogap #searchBar > * + *, .nogap #update > * + * { margin-left: 1.6vh; }
+  .nogap #searchPanel > * + * { margin-top: 1.6vh; }
+  .nogap #gpsLine > * + * { margin-left: 0.8vh; }
+  .nogap #signals > * + * { margin-left: 34vh; }
+  #searchPanel { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--bg); z-index: 5; display: none; flex-direction: column; padding: 2.4vh; gap: 1.6vh; }
   #searchPanel.open { display: flex; }
   #searchBar { display: flex; align-items: center; gap: 1.6vh; background: var(--card); border-radius: 2.4vh; padding: 0 2.4vh; height: 10vh; box-shadow: var(--shadow); }
   #searchBar svg { width: 4vh; height: 4vh; color: var(--muted); flex: none; }
@@ -215,6 +228,14 @@
 </style>
 </head>
 <body>
+<script>
+  (function () {   // does this engine support `gap` in flex layouts? if not, CSS adds margins instead
+    var f = document.createElement('div'); f.style.display = 'flex'; f.style.flexDirection = 'column'; f.style.rowGap = '1px';
+    f.appendChild(document.createElement('div')); f.appendChild(document.createElement('div'));
+    document.body.appendChild(f); var ok = f.scrollHeight === 1; document.body.removeChild(f);
+    if (!ok) document.documentElement.className += ' nogap';
+  })();
+</script>
 <div id="app">
   <section id="mapWrap">
     <div id="map"></div>
