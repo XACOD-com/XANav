@@ -150,8 +150,45 @@ class TileCache {
         return s != null ? s : empty(404);
     }
 
+    // ---------------------------------------------------------------- search / routing / weather / speed limits
+    // fetched by the app (not the WebView) so they work on units whose WebView cannot reach them
+    static boolean isApi(String host) {
+        return host != null && (host.equals("photon.komoot.io") || host.equals("router.project-osrm.org")
+                || host.equals("api.open-meteo.com") || host.equals("overpass-api.de"));
+    }
+
+    WebResourceResponse api(String url) {
+        String host = host(url);
+        if (!online()) { miss(host, "no internet"); return status(503, "Offline", "text/plain", new byte[0]); }
+        try {
+            Object[] got = pool.submit(() -> {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(7000); c.setReadTimeout(12000);
+                c.setRequestProperty("User-Agent", "XANav/1.0 (car navigation)");
+                int code = c.getResponseCode();
+                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                return new Object[]{ code, in == null ? new byte[0] : read(in), c.getContentType() };
+            }).get(15, java.util.concurrent.TimeUnit.SECONDS);
+            int code = (Integer) got[0]; byte[] body = (byte[]) got[1];
+            String type = got[2] == null ? "application/json" : ((String) got[2]).split(";")[0].trim();
+            if (code < 400) hit(host, true, body.length); else miss(host, "HTTP " + code);
+            return status(code, code < 400 ? "OK" : "Error", type, body);
+        } catch (java.util.concurrent.TimeoutException e) { miss(host, "timeout");
+        } catch (java.util.concurrent.ExecutionException e) { miss(host, shortErr(e.getCause()));
+        } catch (Exception e) { miss(host, shortErr(e)); }
+        return status(502, "Bad Gateway", "text/plain", new byte[0]);
+    }
+
+    private static WebResourceResponse status(int code, String reason, String mime, byte[] body) {
+        Map<String, String> h = new HashMap<>();
+        h.put("Access-Control-Allow-Origin", "*");
+        return new WebResourceResponse(mime, "utf-8", code, reason, h, new ByteArrayInputStream(body));
+    }
+
     private static String shortErr(Throwable t) {
         if (t == null) return "error";
+        String msg = String.valueOf(t.getMessage());
+        if (msg.contains("Trust anchor") || msg.contains("CertPath")) return "certificate not trusted";
         String n = t.getClass().getSimpleName().replace("Exception", "");
         if (t instanceof java.net.UnknownHostException) return "DNS failed";
         if (t instanceof java.net.SocketTimeoutException) return "timeout";

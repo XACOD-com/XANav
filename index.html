@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <script>
   window.__xErr = [];
-  window.onerror = function (m, src, line) { window.__xErr.push(m + ' (' + String(src || '').split('/').pop() + ':' + line + ')'); };
-  window.addEventListener('unhandledrejection', function (e) { window.__xErr.push('promise: ' + (e.reason && (e.reason.message || e.reason))); });
+  window.__xShowErr = function (m) { window.__xErr.push(m); if (window.ld) window.ld('err', 'bad', 'Problem', m); };
+  window.onerror = function (m, src, line) { window.__xShowErr(m + ' (' + String(src || '').split('/').pop() + ':' + line + ')'); };
+  window.addEventListener('unhandledrejection', function (e) { window.__xShowErr('promise: ' + (e.reason && (e.reason.message || e.reason))); });
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>XANav</title>
@@ -224,6 +225,7 @@
   #ldList .s { width: 18px; flex: none; font-weight: 700; text-align: center; margin-right: 6px; }
   #ldList .l { width: 78px; flex: none; color: #3d3a4f; font-weight: 600; }
   #ldList .d { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #ldList .k-err { width: 100%; } #ldList .k-err .d { white-space: normal; }
   #ldList .ok .s { color: #16a34a; } #ldList .bad .s { color: #dc2626; } #ldList .bad .d { color: #b91c1c; }
   #ldList .wait .s { color: #4b1fd1; animation: blink 1s ease-in-out infinite; } @keyframes blink { 50% { opacity: .25; } }
   #mapNote { display: none; position: absolute; top: 2.4vh; left: 50%; transform: translateX(-50%); z-index: 3; background: var(--card);
@@ -353,14 +355,14 @@
 <script>
   // live "what is loading" list on the loader, so you can see if the internet / map servers answer
   (function () {
-    var rows = {}, order = ['net', 'style', 'tiles', 'backup', 'car', 'gps', 'search', 'route'];
+    var rows = {}, order = ['net', 'style', 'tiles', 'backup', 'car', 'gps', 'search', 'route', 'device', 'err'];
     var ICON = { ok: '✓', bad: '✕', wait: '•', info: '·' };
     window.ld = function (key, state, label, detail) {
       rows[key] = { state: state, label: label || (rows[key] && rows[key].label) || key, detail: detail || '' };
       var box = document.getElementById('ldList'); if (!box) return;
       box.innerHTML = order.filter(function (k) { return rows[k]; }).map(function (k) {
         var r = rows[k];
-        return '<div class="r ' + r.state + '"><span class="s">' + ICON[r.state] + '</span><span class="l">' + r.label +
+        return '<div class="r ' + r.state + ' k-' + k + '"><span class="s">' + ICON[r.state] + '</span><span class="l">' + r.label +
           '</span><span class="d">' + String(r.detail).replace(/</g, '&lt;') + '</span></div>';
       }).join('');
     };
@@ -388,6 +390,12 @@
       if (window.onNetStats) try { window.onNetStats(st); } catch (e) {}
     };
     ld('net', navigator.onLine ? 'wait' : 'bad', 'Internet', navigator.onLine ? 'checking…' : 'offline');
+    (function () {   // which Android / WebView / graphics this unit has (for support photos)
+      var ua = navigator.userAgent, cv = (ua.match(/Chrome\/(\d+)/) || [])[1] || '?', an = (ua.match(/Android ([\d.]+)/) || [])[1];
+      var c = document.createElement('canvas'), g2 = !!c.getContext('webgl2'), g1 = g2 || !!(c.getContext('webgl') || c.getContext('experimental-webgl'));
+      ld('device', g1 ? 'info' : 'bad', 'Device', (an ? 'Android ' + an + ' · ' : '') + 'WebView ' + cv + ' · ' + (g2 ? 'WebGL 2' : g1 ? 'WebGL 1' : 'no WebGL'));
+    })();
+    (window.__xErr || []).forEach(function (m) { ld('err', 'bad', 'Problem', m); });
     ld('style', 'wait', 'Map style', 'loading…');
     ld('car', 'wait', '3D car', 'loading…');
   })();
@@ -812,7 +820,16 @@ const car = { pos: FALLBACK.slice(), bearing: 0 };
 const carLayer = {
   id: 'car-3d', type: 'custom', renderingMode: '3d',
   onAdd(m, gl) {
-    if (this.renderer) return;           // re-added after a day/night style switch
+    if (this.renderer || this.failed) return;           // re-added after a day/night style switch
+    try { this.setup(m, gl); } catch (e) { this.fail('3D car could not start: ' + (e?.message || e)); }
+  },
+  fail(msg) {
+    this.failed = true; this.renderer = null;
+    window.__xShowErr?.(msg); window.ld?.('car', 'bad', '3D car', 'not supported here — showing a car arrow');
+    useFlatCar(); ready.car = true; maybeReveal();
+  },
+  setup(m, gl) {
+    if (qs.has('flatcar')) throw new Error('flat car requested');
     this.camera = new THREE.Camera();
     this.scene = new THREE.Scene();
     this.scene.add(new THREE.AmbientLight(0xffffff, 1.2));
@@ -825,9 +842,15 @@ const carLayer = {
       c.traverse(o => { o.frustumCulled = false; });   /* the map camera confuses three.js culling */
       wheelSets.push(c.userData.wheels); this.scene.add(c); }
       m.triggerRepaint(); window.__xCar = model ? 'ready' : 'model failed';
-      window.ld?.('car', model ? 'ok' : 'bad', '3D car', model ? 'ready' : 'could not load the model'); ready.car = true; maybeReveal(); });
+      window.ld?.('car', model ? 'ok' : 'bad', '3D car', model ? 'ready' : 'could not load the model');
+      if (!model) useFlatCar(); ready.car = true; maybeReveal(); })
+      .catch(e => this.fail('3D car: ' + (e?.message || e)));
   },
   render(gl, matrix) {
+    if (!this.renderer) return;
+    try { this.draw(matrix); } catch (e) { this.fail('3D car drawing: ' + (e?.message || e)); }
+  },
+  draw(matrix) {
     const mc = maplibregl.MercatorCoordinate.fromLngLat(car.pos, 0);
     const s = mc.meterInMercatorCoordinateUnits() * CAR_VISUAL_SCALE;
     const l = new THREE.Matrix4().makeTranslation(mc.x, mc.y, mc.z).scale(new THREE.Vector3(s, -s, s))
@@ -840,6 +863,16 @@ const carLayer = {
   },
 };
 
+
+// flat car arrow: used when this unit's graphics cannot draw the 3D car
+let flatCar = null;
+function useFlatCar() {
+  if (flatCar) return;
+  const el = document.createElement('div');
+  el.innerHTML = '<svg width="54" height="54" viewBox="0 0 54 54"><circle cx="27" cy="27" r="25" fill="#fff" opacity=".9"/>' +
+    '<path d="M27 6 L42 44 L27 35 L12 44 Z" fill="#1f4fb8" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>';
+  flatCar = new maplibregl.Marker({ element: el, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(car.pos).addTo(map);
+}
 
 // ================= Map style: real road widths + Tesla-like night colours =================
 const PPM = z => 2 ** z / (156543.03 * Math.cos(rad(35.7)));          // pixels per meter (Iran latitude)
@@ -952,7 +985,7 @@ function addOverlays() {
               'icon-allow-overlap': true, 'icon-ignore-placement': true,
               'icon-size': ['interpolate', ['exponential', 2], ['zoom'], 15, 1.6 / 2 ** 6.3, 21.3, 1.6, 23, 1.6 * 2 ** 1.7] },
     paint: { 'icon-opacity': ['*', 0.95, ['get', 'o']] } }, before);
-  map.addLayer(carLayer);
+  try { map.addLayer(carLayer); } catch (e) { carLayer.fail('3D car layer: ' + (e?.message || e)); }
 }
 
 // ================= Routing =================
@@ -1264,6 +1297,7 @@ function goFollow() { follow = true; $('recenter').style.display = 'none'; camPi
 
 function tick(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (flatCar) flatCar.setLngLat(car.pos).setRotation(car.bearing);
   let speedKmh = 0, targetBearing = car.bearing;
 
   if (nav.mode === 'nav' && nav.sim) {                 // demo drive along the route
@@ -1332,9 +1366,12 @@ function updateNavUI(now) {
 
 // ================= Start =================
 map.on('style.load', () => {
-  tuneStyle(); if (backup.active) addBackupLayer(); addOverlays(); setPad();
   window.ld?.('style', 'ok', 'Map style', 'ready');
+  safe('map colours', tuneStyle); if (backup.active) safe('backup map', addBackupLayer);
+  safe('route & car layers', addOverlays); safe('layout', setPad);
 });
+
+function safe(what, fn) { try { fn(); } catch (e) { window.__xShowErr?.(what + ': ' + (e?.message || e)); } }
 
 // ================= Map servers: OpenFreeMap first, free backup servers when it does not answer =================
 // (some Iranian internet lines block or slow down a server; the backup is a picture map of the same streets)
@@ -1432,8 +1469,11 @@ async function probe(key, label, url) {
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(9000) });
     if (r.ok && !window.__xNet) window.ld?.('net', 'ok', 'Internet', 'connected');
-    window.ld?.(key, r.ok ? 'ok' : 'bad', label, r.ok ? `server answered in ${Math.round(performance.now() - t0)} ms` : `server error ${r.status}`);
-  } catch (e) { window.ld?.(key, 'bad', label, e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'not answering (timeout)' : 'blocked or offline'); }
+    window.ld?.(key, r.ok ? 'ok' : 'bad', label, r.ok ? `server answered in ${Math.round(performance.now() - t0)} ms` : `failed: ${window.__xNet?.hosts?.[new URL(url).host]?.err || 'server error ' + r.status}`);
+  } catch (e) {
+    const why = window.__xNet?.hosts?.[new URL(url).host]?.err;
+    window.ld?.(key, 'bad', label, why ? 'failed: ' + why : e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'not answering (timeout)' : 'blocked or offline');
+  }
 }
 probe('search', 'Search', 'https://photon.komoot.io/api/?q=tehran&limit=1');
 probe('route', 'Routing', 'https://router.project-osrm.org/route/v1/driving/51.3380,35.6997;51.3400,35.7000?overview=false');
@@ -1442,6 +1482,7 @@ const ready = { map: false, car: false }, loaderStart = performance.now();
 function maybeReveal() {
   if (!ready.map || !ready.car || maybeReveal.done) return;
   maybeReveal.done = true;
+  if (window.__xErr?.length) setTimeout(() => note('⚠ ' + window.__xErr[0], 12000), 1500);   // keep problems visible for support photos
   try { window.XANavAndroid?.started?.(); } catch (e) {}
   setTimeout(() => { $('loading').classList.add('done'); setTimeout(() => $('loading').remove(), 700); },
              Math.max(0, 1200 - (performance.now() - loaderStart)));

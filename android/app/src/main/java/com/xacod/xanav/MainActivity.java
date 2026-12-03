@@ -70,6 +70,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        self = this;
+        Tls.init(this);                                     // trust Let's Encrypt on older units (search, routing, weather)
         tiles = new TileCache(this);
         updater = new Updater(this, this::js);
 
@@ -105,6 +107,7 @@ public class MainActivity extends Activity {
                 String host = req.getUrl().getHost();
                 if (HOST.equals(host)) return asset(req.getUrl().getPath());
                 if (TileCache.handles(host)) return tiles.get(req.getUrl().toString());
+                if (TileCache.isApi(host) && "GET".equals(req.getMethod())) return tiles.api(req.getUrl().toString());
                 return null;                                // search, routing, weather: straight to the internet
             }
             @Override public void onReceivedError(WebView v, android.webkit.WebResourceRequest r, android.webkit.WebResourceError e) {
@@ -146,6 +149,9 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Reload", (d, w) -> web.reload())
                 .setNegativeButton("Wait", null).show();
     }
+
+    private static MainActivity self;
+    static void logStatic(String line) { MainActivity a = self; if (a != null) a.log(line); }
 
     private synchronized void log(String line) {
         recentLog.addLast(line); while (recentLog.size() > 12) recentLog.removeFirst();
