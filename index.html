@@ -1809,6 +1809,13 @@ function dgText() {                               // plain-text report to send
   L.push('== Properties'); Object.entries(d.props || {}).forEach(([k, v]) => L.push(k + ' = ' + v));
   return L.join('\n');
 }
+// browser preview only (?cardemo): sample values so the screen can be seen outside the car
+if (!window.XANavAndroid && qs.has('cardemo')) window.XANavAndroid = { diagRecord() {}, diagShare() { alert('In the car this opens the share menu (Telegram, Gmail, Drive…)'); },
+  diagOpen: () => 'only in the car', diagSettings: () => 'only in the car',
+  diagReport: () => JSON.stringify({ device: { note: 'SAMPLE DATA — real values appear in the car', android: '8.1.0 (API 27)', webview: '61' },
+    serial: ['ttyS1 · locked'], usb: [], inputs: ['touchscreen', 'steering keys'],
+    carApps: [{ label: 'CanBus (sample)', pkg: 'com.example.canbus', version: '1.0', system: true, screens: ['com.example.canbus.MainActivity', 'com.example.canbus.DoorWarning'] }],
+    settings: { 'system.sample_door_warning': '1' }, props: { 'ro.sample.platform': 'demo' } }) };
 $('diagBtn').onclick = () => { $('diag').classList.add('open'); if (window.XANavAndroid?.diagReport) dgLoad(); dgRender(); };
 $('dgClose').onclick = () => { $('diag').classList.remove('open'); };
 $('dgTabs').onclick = e => { const b = e.target.closest('button'); if (b) { dg.tab = b.dataset.t; dgRender(); } };
