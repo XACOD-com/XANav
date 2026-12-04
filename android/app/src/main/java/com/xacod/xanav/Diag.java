@@ -231,15 +231,23 @@ final class Diag {
     }
 
     // ---------------------------------------------------------------- send the report (Telegram, Gmail, Drive …)
-    void share(String text) {
+    void share(String text) { share(text, null); }
+
+    /** With an address: opens Gmail with the report written in (one tap on Send). Otherwise the normal share menu. */
+    void share(String text, String to) {
         try {
             File f = new File(ctx.getExternalFilesDir(null), "xanav-car-report.txt");
             try (FileWriter w = new FileWriter(f)) { w.write(text); }
         } catch (Exception ignored) { }
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_SUBJECT, "XANav car report");
+        i.putExtra(Intent.EXTRA_SUBJECT, "XANav car report " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date()));
         i.putExtra(Intent.EXTRA_TEXT, text.length() > 400_000 ? text.substring(0, 400_000) : text);
+        if (to != null && to.contains("@")) {
+            i.putExtra(Intent.EXTRA_EMAIL, new String[]{ to.trim() });
+            Intent g = new Intent(i).setPackage("com.google.android.gm").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try { ctx.startActivity(g); return; } catch (Exception ignored) { }        // no Gmail app: any mail app via the menu
+        }
         Intent c = Intent.createChooser(i, "Send car report");
         c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(c);

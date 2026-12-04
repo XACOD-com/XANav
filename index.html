@@ -249,6 +249,7 @@
   .dgRow small { color: var(--muted); } .dgRow code { font: 2vh/1.4 ui-monospace, monospace; }
   .dgApp { background: var(--card); border-radius: 1.6vh; padding: 1.4vh 1.8vh; margin-bottom: 1.4vh; }
   .dgApp button, .dgOpen { margin: 0.8vh 1vh 0 0; padding: 0.8vh 1.4vh; border: 0; border-radius: 1vh; background: var(--accent); color: #fff; font-size: 2vh; }
+  #dgMail { margin-top: 0.8vh; width: 60%; height: 6vh; border: 0; border-radius: 1.2vh; padding: 0 1.6vh; font-size: 2.4vh; background: var(--card); color: var(--text); }
   .dgNew { color: #16a34a; } .dgOld { color: #dc2626; text-decoration: line-through; }
   #ldPowered { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); opacity: .9; }
   #credit { position: absolute; right: 1.2vh; bottom: 1vh; z-index: 2; font-size: 1.7vh; color: var(--muted); background: var(--card);
@@ -1778,6 +1779,8 @@ function dgRender() {
       `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>USB devices</small><br>${esc((d.usb || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>buttons / input devices</small><br>${esc((d.inputs || []).join(' | ') || '—')}</div>` +
+      `<div class="dgRow"><small>send reports to this email (opens Gmail ready to send)</small><br>` +
+      `<input id="dgMail" type="email" placeholder="you@gmail.com" value="${esc(dgMailTo())}"></div>` +
       `<div class="dgRow"><button class="dgOpen" data-set="dev">Open developer options</button><button class="dgOpen" data-set="about">Open About (tap Build number 7×)</button></div>` +
       (d.error ? `<div class="dgRow">error: ${esc(d.error)}</div>` : '');
   } else if (dg.tab === 'apps') {
@@ -1826,7 +1829,14 @@ $('dgRec').onclick = () => {
   $('dgRec').textContent = dg.rec ? '■ Stop' : '● Record'; $('dgRec').classList.toggle('rec', dg.rec);
   if (dg.rec) { dg.tab = 'events'; dgRender(); }
 };
-$('dgShare').onclick = () => { if (!window.XANavAndroid?.diagShare) return; if (!dg.data) dgLoad(); window.XANavAndroid.diagShare(dgText()); };
+function dgMailTo() { try { return localStorage.getItem('xa.reportMail') || ''; } catch (e) { return ''; } }
+$('dgBody').addEventListener('change', e => { if (e.target.id === 'dgMail') try { localStorage.setItem('xa.reportMail', e.target.value.trim()); } catch (x) {} });
+$('dgShare').onclick = () => {
+  const A = window.XANavAndroid; if (!A?.diagShare) return; if (!dg.data) dgLoad();
+  const to = ($('dgMail')?.value || dgMailTo()).trim();
+  if (to) try { localStorage.setItem('xa.reportMail', to); } catch (e) {}
+  if (to && A.diagMail) A.diagMail(dgText(), to); else A.diagShare(dgText());
+};
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
