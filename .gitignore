@@ -14,4 +14,4 @@ offline-build/
 *.keystore
 keystore.properties
 .DS_Store
-tools/test/old-webview-last.png
+tools/test/old-webview-*.png

@@ -22,28 +22,55 @@ const server = http.createServer((q, r) => {
 }).listen(0, '127.0.0.1');
 await new Promise(r => server.once('listening', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const b = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+import crypto from 'crypto';
+const SEED = path.join(ROOT, 'seed');
 let failed = false;
-try {
-  await b.defaultBrowserContext().overridePermissions(origin, ['geolocation']);
-  const p = await b.newPage(); await p.setViewport({ width: 1024, height: 600 });
-  await p.setGeolocation({ latitude: 35.7575, longitude: 51.4106, accuracy: 10 });
-  await p.evaluateOnNewDocument(fs.readFileSync(path.join(HERE, 'webview61.js'), 'utf8'));
-  const pageErrors = []; p.on('pageerror', e => pageErrors.push(e.message));
-  await p.goto(`${origin}/web/index.html?day`);
-  await p.waitForFunction(() => !document.getElementById('loading'), { timeout: 60000 }).catch(() => {});
-  await new Promise(r => setTimeout(r, 3000));
-  await p.click('#workBtn').catch(() => {});                  // plan a route: search + routing + turn card
-  await new Promise(r => setTimeout(r, 7000));
-  const routed = await p.evaluate(() => getComputedStyle(document.getElementById('turn')).display !== 'none');
-  if (!routed) { console.error('✕ route to Office did not start'); failed = true; }
-  const st = await p.evaluate(() => ({ errs: window.__xErr || [], map: window.__xMap, car: window.__xCar, loader: !!document.getElementById('loading'),
-  }));
-  await p.screenshot({ path: path.join(HERE, 'old-webview-last.png') });
-  const errs = [...new Set([...st.errs, ...pageErrors])];
-  if (st.loader) { console.error('✕ still on the loading screen'); failed = true; }
-  if (st.map !== 'ready') { console.error('✕ map not ready:', st.map); failed = true; }
-  if (errs.length) { console.error('✕ errors:\n  ' + errs.join('\n  ')); failed = true; }
-  if (!failed) console.log(`✓ WebView 61 test passed (map ${st.map}, car ${st.car})`);
-} finally { await b.close(); server.close(); }
+
+// scenario: normal internet, then an internet line that blocks the main map server (backup must take over)
+async function run(name, blockMain) {
+  const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  if (blockMain) args.push('--proxy-pac-url=data:application/x-javascript-config;base64,' +
+    Buffer.from('function FindProxyForURL(u,h){return /openfreemap/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
+  const b = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args });
+  let bad = false;
+  try {
+    await b.defaultBrowserContext().overridePermissions(origin, ['geolocation']);
+    const p = await b.newPage(); await p.setViewport({ width: 1024, height: 600 });
+    await p.setGeolocation({ latitude: 35.7575, longitude: 51.4106, accuracy: 10 });
+    await p.evaluateOnNewDocument(fs.readFileSync(path.join(HERE, 'webview61.js'), 'utf8'));
+    if (blockMain) {          // the app serves style / icons / fonts from its built-in copy, like on the head unit
+      await p.setRequestInterception(true);
+      p.on('request', r => {
+        const u = r.url(); if (!/openfreemap/.test(u)) return r.continue();
+        const h = crypto.createHash('sha1').update(u).digest('hex'), f = path.join(SEED, h);
+        if (fs.existsSync(f)) return r.respond({ status: 200, headers: { 'access-control-allow-origin': '*' },
+          contentType: fs.readFileSync(f + '.t', 'utf8') || 'application/json', body: fs.readFileSync(f) });
+        r.continue();
+      });
+    }
+    const pageErrors = []; p.on('pageerror', e => pageErrors.push(e.message));
+    await p.goto(`${origin}/web/index.html?day`);
+    await p.waitForFunction(() => !document.getElementById('loading'), { timeout: 60000 }).catch(() => {});
+    await new Promise(r => setTimeout(r, 3000));
+    if (!blockMain) {
+      await p.click('#workBtn').catch(() => {});              // plan a route: search + routing + turn card
+      await new Promise(r => setTimeout(r, 7000));
+      if (!await p.evaluate(() => getComputedStyle(document.getElementById('turn')).display !== 'none')) { console.error(`✕ [${name}] route to Office did not start`); bad = true; }
+    }
+    const st = await p.evaluate(() => ({ errs: window.__xErr || [], map: window.__xMap, car: window.__xCar, loader: !!document.getElementById('loading'),
+      credit: document.getElementById('creditMore').textContent }));
+    await p.screenshot({ path: path.join(HERE, `old-webview-${blockMain ? 'blocked' : 'normal'}.png`) });
+    // blocked server: its failures are expected; nothing else may fail
+    const errs = [...new Set([...st.errs, ...pageErrors])].filter(e => !(blockMain && /Failed to fetch|AJAXError|openfreemap/i.test(e)));
+    if (st.loader) { console.error(`✕ [${name}] still on the loading screen`); bad = true; }
+    if (st.map !== 'ready') { console.error(`✕ [${name}] map not ready:`, st.map); bad = true; }
+    if (blockMain && /OpenFreeMap/.test(st.credit)) { console.error(`✕ [${name}] no backup map took over`); bad = true; }
+    if (errs.length) { console.error(`✕ [${name}] errors:\n  ` + errs.join('\n  ')); bad = true; }
+    if (!bad) console.log(`✓ [${name}] passed (map ${st.map}, car ${st.car}${blockMain ? ', backup:' + st.credit : ''})`);
+  } finally { await b.close(); }
+  if (bad) failed = true;
+}
+await run('WebView 61', false);
+await run('WebView 61 + main map server blocked', true);
+server.close();
 process.exit(failed ? 1 : 0);

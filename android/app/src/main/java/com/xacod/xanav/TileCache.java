@@ -64,8 +64,8 @@ class TileCache {
 
     /** Map servers this cache answers for: OpenFreeMap (main) + free backup servers used when it is unreachable. */
     static boolean handles(String host) {
-        return host != null && (host.endsWith("openfreemap.org") || host.endsWith("tile.openstreetmap.fr")
-                || host.equals("tile.openstreetmap.org") || host.equals("maps.wikimedia.org"));
+        return host != null && (host.endsWith("openfreemap.org") || host.endsWith("openstreetmap.fr")
+                || host.equals("tile.openstreetmap.org") || host.endsWith("tile.opentopomap.org"));
     }
 
     // ---------------------------------------------------------------- per-server health + live counters

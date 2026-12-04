@@ -1415,7 +1415,8 @@ const BACKUPS = [
   { name: 'OpenStreetMap', max: 19, tiles: () => ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'] },
   { name: 'OSM France', max: 20, tiles: () => ['a', 'b', 'c'].map(sd => `https://${sd}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png`) },
   { name: 'Humanitarian OSM', max: 20, tiles: () => ['a', 'b', 'c'].map(sd => `https://${sd}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png`) },
-  { name: 'Wikimedia', max: 19, tiles: () => ['https://maps.wikimedia.org/osm-intl/{z}/{x}/{y}@2x.png'] },
+  { name: 'CyclOSM', max: 20, tiles: () => ['a', 'b', 'c'].map(sd => `https://${sd}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png`) },
+  { name: 'OpenTopoMap', max: 17, tiles: () => ['a', 'b', 'c'].map(sd => `https://${sd}.tile.opentopomap.org/{z}/{x}/{y}.png`) },
 ];
 const vec = { ok: 0, fail: 0 };
 const backup = { active: null, trying: false };
@@ -1445,20 +1446,24 @@ async function startBackup(why) {
   if (backup.trying || backup.active || vec.ok) return;
   backup.trying = true;
   window.ld?.('tiles', 'bad', 'Map', 'OpenFreeMap: ' + why);
-  for (const b of BACKUPS) {
-    if (vec.ok) break;
-    window.ld?.('backup', 'wait', 'Backup map', `trying ${b.name}…`);
-    note(`Main map server not answering — trying ${b.name}…`);
-    const ms = await testImage(tileUrl(b.tiles(night)[0], 16), 9000);
-    if (vec.ok) break;
-    if (ms) {
-      backup.active = b; addBackupLayer(); setCredit();
-      try { localStorage.setItem('xa.backup', b.name); } catch (e) {}
-      window.ld?.('backup', 'ok', 'Backup map', `${b.name} answered in ${ms} ms — using it`);
-      note(`Using backup map: ${b.name}`, 6000); mapUsable(); break;
-    }
-    window.ld?.('backup', 'bad', 'Backup map', `${b.name} not answering`);
-  }
+  // ask every backup server at once (different Iranian lines block different servers); the fastest one wins
+  window.ld?.('backup', 'wait', 'Backup map', `asking ${BACKUPS.length} servers…`);
+  note('Main map server not answering — looking for a backup…');
+  const answers = [];
+  await new Promise(done => {
+    let left = BACKUPS.length;
+    BACKUPS.forEach(b => testImage(tileUrl(b.tiles(night)[0], 16), 9000).then(ms => {
+      answers.push(`${b.name} ${ms ? ms + ' ms' : '✕'}`);
+      if (ms && !backup.active && !vec.ok) {
+        backup.active = b; addBackupLayer(); setCredit();
+        try { localStorage.setItem('xa.backup', b.name); } catch (e) {}
+        note(`Using backup map: ${b.name}`, 6000); mapUsable();
+      }
+      window.ld?.('backup', backup.active ? 'ok' : left > 1 ? 'wait' : 'bad', 'Backup map',
+        (backup.active ? `using ${backup.active.name} · ` : '') + answers.join(' · '));
+      if (--left === 0) done();
+    }));
+  });
   if (!backup.active && !vec.ok) { window.ld?.('backup', 'bad', 'Backup map', 'no map server answers — check the internet'); note('No map server answers — check the internet', 8000); mapUsable(); }
   backup.trying = false;
 }
@@ -1524,7 +1529,10 @@ function maybeReveal() {
              Math.max(0, 1200 - (performance.now() - loaderStart)));
 }
 setTimeout(() => { ready.car = true; maybeReveal(); }, 20000);        // never stuck on the loader
-map.on('error', e => { window.__xErr.push('map: ' + (e?.error?.message || e?.error || 'error')); });
+map.on('error', e => {          // a map server not answering is handled by the backup switch, not a problem to show
+  if (e?.sourceId || e?.tile || /fetch|AJAXError|NetworkError/i.test(String(e?.error?.message || e?.error))) return;
+  window.__xShowErr?.('map: ' + (e?.error?.message || e?.error || 'error'));
+});
 map.once('styledata', () => { window.__xMap = 'style loaded, waiting for tiles'; });
 function mapUsable() { if (ready.map) return; window.__xMap = 'ready'; ready.map = true; maybeReveal(); startTick(); }
 let ticking = false; const startTick = () => { if (!ticking) { ticking = true; requestAnimationFrame(tick); } };
