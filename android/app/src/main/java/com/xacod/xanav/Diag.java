@@ -44,10 +44,26 @@ final class Diag {
     private boolean recording;
     private Map<String, String> lastProps, lastSettings;
     private ContentObserver observer;
+    private Object soundCb;
 
     interface Callback { void js(String code); }
 
-    Diag(Context c, Callback out) { this.ctx = c; this.out = out; }
+    private static volatile Diag instance;
+    private final java.util.ArrayList<JSONObject> buffer = new java.util.ArrayList<>();   // for remote help
+    private int seq;
+
+    Diag(Context c, Callback out) { this.ctx = c; this.out = out; instance = this; }
+
+    static void onNotification(String what, String text) {
+        Diag d = instance; if (d != null && d.recording) d.send("notification", what, null, text);
+    }
+
+    synchronized String eventsSince(int after) {
+        JSONArray a = new JSONArray();
+        for (JSONObject j : buffer) if (j.optInt("seq") > after) a.put(j);
+        return a.toString();
+    }
+    boolean isRecording() { return recording; }
 
     // ---------------------------------------------------------------- full report
     String report() {
@@ -66,6 +82,12 @@ final class Diag {
             o.put("inputs", inputs());
             o.put("usb", usb());
             o.put("serial", serial());
+            o.put("carParts", carParts());
+            o.put("sounds", sounds());
+            o.put("notifications", notifications());
+            o.put("canWriteSettings", Build.VERSION.SDK_INT < 23 || Settings.System.canWrite(ctx));
+            o.put("xanavLog", tail(new File(ctx.getExternalFilesDir(null), "xanav-log.txt"), 300));
+            o.put("logcat", run("logcat -d -t 400", 8000));
         } catch (Exception e) { try { o.put("error", e.toString()); } catch (Exception ignored) { } }
         String s = o.toString();
         try {                                                // also kept on the unit for later
@@ -158,6 +180,125 @@ final class Diag {
         return arr;
     }
 
+    /** Services, receivers and data providers of the car apps (where the canbox logic lives). */
+    private JSONArray carParts() {
+        JSONArray arr = new JSONArray();
+        PackageManager pm = ctx.getPackageManager();
+        int flags = PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS;
+        for (PackageInfo pi : pm.getInstalledPackages(flags)) {
+            ApplicationInfo ai = pi.applicationInfo;
+            String label = ai == null ? "" : String.valueOf(pm.getApplicationLabel(ai));
+            if (!(CAR.matcher(pi.packageName).find() || CAR.matcher(label).find()) || pi.packageName.startsWith("com.google.")) continue;
+            try {
+                JSONObject a = new JSONObject(); a.put("pkg", pi.packageName);
+                JSONArray sv = new JSONArray(), rc = new JSONArray(), pv = new JSONArray();
+                if (pi.services != null) for (android.content.pm.ServiceInfo x : pi.services) sv.put(x.name + (x.exported ? " (open)" : ""));
+                if (pi.receivers != null) for (ActivityInfo x : pi.receivers) rc.put(x.name + (x.exported ? " (open)" : ""));
+                if (pi.providers != null) for (android.content.pm.ProviderInfo x : pi.providers) pv.put(x.authority + (x.exported ? " (open)" : ""));
+                a.put("services", sv); a.put("receivers", rc); a.put("providers", pv);
+                arr.put(a);
+            } catch (Exception ignored) { }
+        }
+        return arr;
+    }
+
+    /** Sounds playing right now (usage tells a door chime from music / navigation). */
+    private JSONArray sounds() {
+        JSONArray arr = new JSONArray();
+        if (Build.VERSION.SDK_INT < 26) return arr;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            for (android.media.AudioPlaybackConfiguration c : am.getActivePlaybackConfigurations()) arr.put(soundText(c));
+        } catch (Exception ignored) { }
+        return arr;
+    }
+
+    private String soundText(Object c) {
+        try {
+            android.media.AudioAttributes a = ((android.media.AudioPlaybackConfiguration) c).getAudioAttributes();
+            String who = "";
+            try {                                                // hidden on most units; works on some
+                int uid = (Integer) c.getClass().getMethod("getClientUid").invoke(c);
+                if (uid > 0) who = " · " + ctx.getPackageManager().getNameForUid(uid);
+            } catch (Exception ignored) { }
+            return "usage " + a.getUsage() + " (" + usageName(a.getUsage()) + ") · content " + a.getContentType() + who;
+        } catch (Exception e) { return String.valueOf(c); }
+    }
+
+    private static String usageName(int u) {
+        switch (u) {
+            case 1: return "media"; case 2: return "call"; case 3: return "call tone"; case 4: return "alarm"; case 5: return "notification";
+            case 6: return "ringtone"; case 11: return "accessibility"; case 12: return "navigation voice"; case 13: return "system sound / chime";
+            case 14: return "game"; case 16: return "assistant"; default: return "other";
+        }
+    }
+
+    private JSONArray notifications() {
+        JSONArray arr = new JSONArray();
+        MediaListener l = MediaListener.live;
+        if (l == null) { arr.put("(notification access not given)"); return arr; }
+        try { for (android.service.notification.StatusBarNotification n : l.getActiveNotifications()) arr.put(MediaListener.describe(n)); } catch (Exception ignored) { }
+        return arr;
+    }
+
+    static String tail(File f, int lines) {
+            try (BufferedReader r = new BufferedReader(new java.io.FileReader(f))) {
+                java.util.ArrayDeque<String> q = new java.util.ArrayDeque<>(); String l;
+                while ((l = r.readLine()) != null) { q.addLast(l); if (q.size() > lines) q.removeFirst(); }
+                return android.text.TextUtils.join("\n", q);
+            } catch (Exception x) { return ""; }
+    }
+
+    /** Runs a command as XANav itself (no root): only what this app is allowed to see. */
+    static String run(String cmd, long timeoutMs) {
+        try {
+            Process p = new ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start();
+            StringBuilder b = new StringBuilder();
+            Thread reader = new Thread(() -> {
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String l; while ((l = r.readLine()) != null && b.length() < 300_000) b.append(l).append('\n');
+                } catch (Exception ignored) { }
+            });
+            reader.start(); reader.join(timeoutMs); p.destroy();
+            return b.toString();
+        } catch (Exception e) { return "error: " + e; }
+    }
+
+    /** Change a system setting (needs "modify system settings" allowed for XANav). */
+    String putSetting(String key, String value) {
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(ctx)) return "not allowed yet: tap 'Allow setting changes' in Car info";
+            return Settings.System.putString(ctx.getContentResolver(), key, value) ? "ok" : "refused";
+        } catch (Exception e) { return e.getClass().getSimpleName() + ": " + e.getMessage(); }
+    }
+
+    // ---------------------------------------------------------------- sound channels (find and quiet the door chime)
+    private static final int[] STREAMS = { 1, 5, 4, 2, 3, 0, 10 };
+    private static final String[] STREAM_NAMES = { "System sounds", "Notifications", "Alarms", "Ringtone", "Music & media", "Calls", "Accessibility" };
+
+    String volumes() {
+        JSONArray arr = new JSONArray();
+        android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        for (int i = 0; i < STREAMS.length; i++) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("stream", STREAMS[i]); o.put("name", STREAM_NAMES[i]);
+                o.put("vol", am.getStreamVolume(STREAMS[i])); o.put("max", am.getStreamMaxVolume(STREAMS[i]));
+                arr.put(o);
+            } catch (Exception ignored) { }
+        }
+        return arr.toString();
+    }
+
+    String setVolume(int stream, int vol) {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            am.setStreamVolume(stream, Math.max(0, Math.min(vol, am.getStreamMaxVolume(stream))), android.media.AudioManager.FLAG_PLAY_SOUND);
+            MainActivity.logStatic("volume stream " + stream + " -> " + am.getStreamVolume(stream));
+            return "ok";
+        } catch (Exception e) { return e.getClass().getSimpleName() + ": " + e.getMessage(); }
+    }
+
     // ---------------------------------------------------------------- open a hidden screen / developer options
     String open(String pkg, String cls) {
         try {
@@ -167,6 +308,10 @@ final class Diag {
     }
 
     String openSettings(String which) {
+        if ("write".equals(which) && Build.VERSION.SDK_INT >= 23) {
+            try { Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName()));
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(i); return "ok"; } catch (Exception e) { return "not available"; }
+        }
         String[] actions = "dev".equals(which)
                 ? new String[]{ Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "com.android.settings.APPLICATION_DEVELOPMENT_SETTINGS" }
                 : new String[]{ Settings.ACTION_DEVICE_INFO_SETTINGS };
@@ -188,6 +333,10 @@ final class Diag {
         recording = on;
         if (!on) {
             if (observer != null) { try { ctx.getContentResolver().unregisterContentObserver(observer); } catch (Exception ignored) { } observer = null; }
+            if (soundCb != null && Build.VERSION.SDK_INT >= 26) {
+                try { ((android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE)).unregisterAudioPlaybackCallback((android.media.AudioManager.AudioPlaybackCallback) soundCb); } catch (Exception ignored) { }
+                soundCb = null;
+            }
             return;
         }
         lastProps = props(); lastSettings = settings();
@@ -198,6 +347,20 @@ final class Diag {
             ctx.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, observer);
             ctx.getContentResolver().registerContentObserver(Settings.Global.CONTENT_URI, true, observer);
             ctx.getContentResolver().registerContentObserver(Settings.Secure.CONTENT_URI, true, observer);
+        } catch (Exception ignored) { }
+        if (Build.VERSION.SDK_INT >= 26) try {                 // every sound that starts / stops (door chime, radar beep …)
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            soundCb = new android.media.AudioManager.AudioPlaybackCallback() {
+                java.util.Set<String> before = new java.util.HashSet<>();
+                @Override public void onPlaybackConfigChanged(java.util.List<android.media.AudioPlaybackConfiguration> list) {
+                    java.util.Set<String> now = new java.util.HashSet<>();
+                    for (android.media.AudioPlaybackConfiguration c : list) now.add(soundText(c));
+                    for (String x : now) if (!before.contains(x)) send("sound", "started", null, x);
+                    for (String x : before) if (!now.contains(x)) send("sound", "stopped", x, null);
+                    before = now;
+                }
+            };
+            am.registerAudioPlaybackCallback((android.media.AudioManager.AudioPlaybackCallback) soundCb, ui);
         } catch (Exception ignored) { }
         new Thread(() -> {                                   // properties have no change events: check twice a second
             while (recording) {
@@ -226,6 +389,8 @@ final class Diag {
         try {
             JSONObject j = new JSONObject();
             j.put("kind", kind); j.put("key", key); j.put("from", from == null ? JSONObject.NULL : from); j.put("to", to == null ? JSONObject.NULL : to);
+            j.put("time", new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date()));
+            synchronized (this) { j.put("seq", ++seq); buffer.add(j); if (buffer.size() > 2000) buffer.remove(0); }
             out.js("window.diagEvent&&diagEvent(" + j + ")");
         } catch (Exception ignored) { }
     }

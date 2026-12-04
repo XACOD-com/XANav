@@ -250,6 +250,8 @@
   .dgApp { background: var(--card); border-radius: 1.6vh; padding: 1.4vh 1.8vh; margin-bottom: 1.4vh; }
   .dgApp button, .dgOpen { margin: 0.8vh 1vh 0 0; padding: 0.8vh 1.4vh; border: 0; border-radius: 1vh; background: var(--accent); color: #fff; font-size: 2vh; }
   #dgMail { margin-top: 0.8vh; width: 60%; height: 6vh; border: 0; border-radius: 1.2vh; padding: 0 1.6vh; font-size: 2.4vh; background: var(--card); color: var(--text); }
+  .dgVol b { display: inline-block; width: 30%; } .dgVol span { display: inline-block; width: 12%; }
+  .dgVol button { margin-left: 1vh; padding: 0.8vh 2vh; border: 0; border-radius: 1vh; background: var(--accent); color: #fff; font-size: 2.2vh; }
   .dgNew { color: #16a34a; } .dgOld { color: #dc2626; text-decoration: line-through; }
   #ldPowered { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); opacity: .9; }
   #credit { position: absolute; right: 1.2vh; bottom: 1vh; z-index: 2; font-size: 1.7vh; color: var(--muted); background: var(--card);
@@ -376,7 +378,7 @@
     <button id="dgShare" class="dgBtn main">Send report</button>
     <button id="dgClose" class="dgBtn">Close</button>
   </div>
-  <div id="dgTabs"><button data-t="over" class="on">Overview</button><button data-t="apps">Car apps</button><button data-t="events">Events <i id="dgCount"></i></button><button data-t="settings">Settings</button><button data-t="props">Properties</button></div>
+  <div id="dgTabs"><button data-t="over" class="on">Overview</button><button data-t="apps">Car apps</button><button data-t="events">Events <i id="dgCount"></i></button><button data-t="sound">Sound</button><button data-t="settings">Settings</button><button data-t="props">Properties</button></div>
   <input id="dgFilter" placeholder="Filter…" autocomplete="off">
   <div id="dgBody"></div>
 </div>
@@ -846,10 +848,12 @@ window.__xMap = 'creating';
 if (maplibregl.importScriptInWorkers) { try { maplibregl.importScriptInWorkers(new URL('polyfills.js', location.href).href); } catch (e) {} }
 // Persian / Arabic street names: shape and order right-to-left text correctly
 maplibregl.setRTLTextPlugin(new URL('vendor/mapbox-gl-rtl-text.min.js', location.href).href, false);
+const OLD_GPU = (() => { try { return !document.createElement('canvas').getContext('webgl2'); } catch (e) { return true; } })();
 map = new maplibregl.Map({
-  container: 'map', style: STYLE_URL, antialias: true, maxZoom: 23,
+  container: 'map', style: STYLE_URL, antialias: !OLD_GPU, maxZoom: 23, pixelRatio: OLD_GPU ? 1 : window.devicePixelRatio,
   center: FALLBACK, zoom: ZOOM_3D, pitch: 60, maxPitch: 70, attributionControl: false,
 });
+window.xanavMap = map;                          // for tests
 const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * 0.66), bottom: 0, left: 0, right: 0 });
 
 const car = { pos: FALLBACK.slice(), bearing: 0 };
@@ -1122,13 +1126,14 @@ function onFix(p) {
   if (p.coords.heading != null && !isNaN(p.coords.heading) && gps.speed > 1.5) gps.heading = p.coords.heading;
   else if (gps.last && dist(gps.last, pos) > 4) gps.heading = bearingOf(gps.last, pos);
   if (!gps.last || dist(gps.last, pos) > 4) gps.last = pos;
-  const first = !gps.pos; gps.pos = pos;
+  const first = !gps.pos; gps.pos = pos; gps.fixAt = performance.now();
   $('gpsDot').classList.add('ok');
   $('gpsText').textContent = `±${Math.round(gps.acc)} m`;
   if (first && !nav.sim) { car.pos = pos.slice(); goFollow(); autoTheme(); }
   if (nav.mode === 'nav' && !nav.sim) {
     const s = snapToRoute(pos);
     gps.snapped = s.off < 35 ? s.point : null;          // close to the road: draw the car on it
+    gps.fixAt = performance.now();
     nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
     if (s.off > 60 && Date.now() - nav.lastReroute > 10000) {     // off the route: plan a new one
       nav.lastReroute = Date.now(); startRoute(nav.dest);
@@ -1327,11 +1332,35 @@ async function updateLimit() {
 setInterval(() => { if (map.isStyleLoaded()) updateLimit(); }, 3000);
 
 // ================= Main loop =================
+function offsetPos(p, bearingDeg, meters) {      // point `meters` away in direction `bearingDeg`
+  const b = rad(bearingDeg), dLat = meters * Math.cos(b) / R, dLng = meters * Math.sin(b) / (R * Math.cos(rad(p[1])));
+  return [p[0] + dLng * 180 / Math.PI, p[1] + dLat * 180 / Math.PI];
+}
+// smoothness guard: measure frames; on a slow unit drop 3D buildings, then hold a steady 30 fps (even beats jerky 45)
+const perf = { level: 0, frames: 0, slow: 0, since: 0, fps: 0, lastDraw: 0 };
+window.__xPerf = perf;
+function perfStep(now) {
+  if (!perf.since) perf.since = now;
+  perf.frames++;
+  if (now - perf.since < 3000) return;
+  perf.fps = Math.round(perf.frames * 1000 / (now - perf.since)); perf.frames = 0; perf.since = now;
+  if (document.hidden || !maybeReveal.done) return;
+  if (perf.fps < (perf.level >= 2 ? 24 : 40)) perf.slow++; else perf.slow = 0;
+  if (perf.slow >= 2 && perf.level < 2) {
+    perf.level++; perf.slow = 0;
+    if (perf.level === 1) applyLite();
+    try { localStorage.setItem('xa.perf', String(perf.level)); } catch (e) {}
+  }
+}
+function applyLite() { if (perf.level >= 1 && map.getLayer('building-3d')) map.setLayoutProperty('building-3d', 'visibility', 'none'); }
+try { perf.level = Math.min(2, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
 let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
 let simSpeed = 0, last = performance.now(), lastLine = 0;
 function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); }
 
 function tick(now) {
+  if (perf.level >= 2 && now - perf.lastDraw < 30) { requestAnimationFrame(tick); return; }   // steady 30 fps
+  perf.lastDraw = now; perfStep(now);
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (flatCar) flatCar.setLngLat(car.pos).setRotation(car.bearing);
   let speedKmh = 0, targetBearing = car.bearing;
@@ -1343,9 +1372,13 @@ function tick(now) {
     nav.traveled = Math.min(nav.route.total, nav.traveled + simSpeed / 3.6 * dt * mult);
     const p = pointAt(nav.traveled + 0.01);
     car.pos = p.pos; targetBearing = p.bearing; speedKmh = simSpeed;
-  } else if (gps.pos) {                                // real GPS: glide toward the latest fix
-    const k = Math.min(1, dt * 3);
-    const tgt = (nav.mode === 'nav' && gps.snapped) || gps.pos;
+  } else if (gps.pos) {
+    // real GPS (one fix a second): keep the car moving at its real speed and direction between fixes,
+    // gently pulled onto each new fix — steady motion instead of jump-and-stop
+    const base = (nav.mode === 'nav' && gps.snapped) || gps.pos;
+    const ahead = gps.speed > 1.5 && gps.heading != null ? gps.speed * Math.min(1.5, (now - (gps.fixAt || now)) / 1000) : 0;
+    const tgt = ahead ? offsetPos(base, gps.heading, ahead) : base;
+    const k = Math.min(1, dt * 5);
     car.pos = [car.pos[0] + (tgt[0] - car.pos[0]) * k, car.pos[1] + (tgt[1] - car.pos[1]) * k];
     const moving = gps.speed > 1.5;
     if (nav.mode === 'nav' && (!moving || gps.heading == null)) targetBearing = pointAt(nav.traveled + 0.01).bearing;  // stopped: face along the route
@@ -1404,7 +1437,7 @@ function updateNavUI(now) {
 map.on('style.load', () => {
   window.ld?.('style', 'ok', 'Map style', 'ready');
   safe('map colours', tuneStyle); if (backup.active) safe('backup map', addBackupLayer);
-  safe('route & car layers', addOverlays); safe('layout', setPad);
+  safe('route & car layers', addOverlays); safe('layout', setPad); safe('lite mode', applyLite);
 });
 
 function safe(what, fn) { try { fn(); } catch (e) { window.__xShowErr?.(what + ': ' + (e?.message || e)); } }
@@ -1784,6 +1817,8 @@ function dgRender() {
   if (dg.tab === 'over') {
     const dev = d.device || {};
     body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
+      `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
+      `<div class="dgRow"><small>problems seen</small><br>${esc((window.__xErr || []).join(' | ') || 'none')}</div>` +
       `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>USB devices</small><br>${esc((d.usb || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>buttons / input devices</small><br>${esc((d.inputs || []).join(' | ') || '—')}</div>` +
@@ -1795,8 +1830,15 @@ function dgRender() {
     body.innerHTML = (d.carApps || []).map(a => `<div class="dgApp"><b>${esc(a.label)}</b> <small>${esc(a.pkg)} · ${esc(a.version)}${a.system ? ' · system' : ''}</small><br>` +
       (a.screens || []).map(c => `<button data-pkg="${esc(a.pkg)}" data-cls="${esc(c)}">${esc(c.replace(a.pkg, '').replace(/^\./, ''))}</button>`).join('') + '</div>').join('') ||
       '<div class="dgRow">No car apps found.</div>';
+  } else if (dg.tab === 'sound') {
+    let vols = []; try { vols = JSON.parse(window.XANavAndroid.diagVolumes?.() || '[]'); } catch (e) {}
+    body.innerHTML = `<div class="dgRow"><small>Door beep? Open a door, then turn these down one by one. When the beep stops, that channel is it — it stays down. ` +
+      `(If none of them stops it, the canbox makes the sound itself.)</small></div>` +
+      vols.map(v => `<div class="dgRow dgVol"><b>${esc(v.name)}</b> <span>${v.vol} / ${v.max}</span>` +
+        `<button data-vol="${v.stream}" data-to="0">Mute</button><button data-vol="${v.stream}" data-to="${v.vol - 1}">−</button>` +
+        `<button data-vol="${v.stream}" data-to="${v.vol + 1}">+</button></div>`).join('');
   } else if (dg.tab === 'events') {
-    body.innerHTML = `<div class="dgRow"><small>Tap <b>● Record</b>, then open and close a door, put the car in reverse, press steering buttons… every value the head unit changes appears here.</small></div>` +
+    body.innerHTML = `<div class="dgRow"><small>Tap <b>● Record</b>, then open and close a door, put the car in reverse, press steering buttons… every value the head unit changes, every sound that starts and every notification appears here.</small></div>` +
       dg.events.slice().reverse().map(e => `<div class="dgRow"><small>${e.t} · ${e.kind}</small> <code>${esc(e.key)}</code><br>` +
         `<span class="dgOld">${esc(e.from)}</span> → <span class="dgNew">${esc(e.to)}</span></div>`).join('');
   } else {
@@ -1813,16 +1855,25 @@ window.diagEvent = e => {
 function dgText() {                               // plain-text report to send
   const d = dg.data || {}, L = ['XANav car report · ' + new Date().toString(), ''];
   L.push('== Device'); Object.entries(d.device || {}).forEach(([k, v]) => L.push(k + ': ' + v));
+  L.push('smoothness: ' + perf.fps + ' fps, level ' + perf.level + (OLD_GPU ? ', old graphics' : ''), 'problems: ' + ((window.__xErr || []).join(' | ') || 'none'),
+         'map server: ' + JSON.stringify(window.__xNet || {}), 'can write settings: ' + d.canWriteSettings);
   L.push('serial: ' + (d.serial || []).join(', '), 'usb: ' + (d.usb || []).join(', '), 'inputs: ' + (d.inputs || []).join(' | '), '');
   L.push('== Recorded events (' + dg.events.length + ')'); dg.events.forEach(e => L.push(`${e.t} ${e.kind} ${e.key}: ${e.from} -> ${e.to}`)); L.push('');
+  L.push('== Sounds playing at report time'); (d.sounds || []).forEach(x => L.push(x)); L.push('');
+  L.push('== Notifications'); (d.notifications || []).forEach(x => L.push(x)); L.push('');
+  L.push('== Car app parts (services / receivers / providers)'); (d.carParts || []).forEach(a => L.push(a.pkg + '\n  services: ' + (a.services || []).join(', ') +
+    '\n  receivers: ' + (a.receivers || []).join(', ') + '\n  providers: ' + (a.providers || []).join(', '))); L.push('');
   L.push('== Car apps'); (d.carApps || []).forEach(a => { L.push(`${a.label} (${a.pkg} ${a.version}${a.system ? ', system' : ''})`); (a.screens || []).forEach(c => L.push('   ' + c)); }); L.push('');
   L.push('== Settings'); Object.entries(d.settings || {}).forEach(([k, v]) => L.push(k + ' = ' + v)); L.push('');
-  L.push('== Properties'); Object.entries(d.props || {}).forEach(([k, v]) => L.push(k + ' = ' + v));
+  L.push('== Properties'); Object.entries(d.props || {}).forEach(([k, v]) => L.push(k + ' = ' + v)); L.push('');
+  L.push('== XANav log'); L.push(d.xanavLog || ''); L.push('');
+  L.push('== App log (logcat)'); L.push(d.logcat || '');
   return L.join('\n');
 }
 // browser preview only (?cardemo): sample values so the screen can be seen outside the car
 if (!window.XANavAndroid && qs.has('cardemo')) window.XANavAndroid = { diagRecord() {}, diagShare() { alert('In the car this opens the share menu (Telegram, Gmail, Drive…)'); },
   diagOpen: () => 'only in the car', diagSettings: () => 'only in the car',
+  diagVolumes: () => JSON.stringify([{ stream: 1, name: 'System sounds', vol: 5, max: 7 }, { stream: 5, name: 'Notifications', vol: 4, max: 7 }]), diagSetVolume: () => 'ok',
   diagReport: () => JSON.stringify({ device: { note: 'SAMPLE DATA — real values appear in the car', android: '8.1.0 (API 27)', webview: '61' },
     serial: ['ttyS1 · locked'], usb: [], inputs: ['touchscreen', 'steering keys'],
     carApps: [{ label: 'CanBus (sample)', pkg: 'com.example.canbus', version: '1.0', system: true, screens: ['com.example.canbus.MainActivity', 'com.example.canbus.DoorWarning'] }],
@@ -1847,6 +1898,7 @@ $('dgShare').onclick = () => {
 };
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.vol) { window.XANavAndroid.diagSetVolume?.(Number(b.dataset.vol), Number(b.dataset.to)); dgRender(); return; }
   const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
   if (r !== 'ok') { b.textContent = '✕ ' + r; b.style.background = '#dc2626'; }
 };

@@ -379,6 +379,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String diagSettings(String which) { return diag.openSettings(which); }
         @JavascriptInterface public void diagShare(String text) { ui.post(() -> diag.share(text)); }
         @JavascriptInterface public void diagMail(String text, String to) { ui.post(() -> diag.share(text, to)); }
+        @JavascriptInterface public String diagVolumes() { return diag.volumes(); }
+        @JavascriptInterface public String diagSetVolume(int stream, int vol) { return diag.setVolume(stream, vol); }
         @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
         @JavascriptInterface public void media(String action) {
             ui.post(() -> {
