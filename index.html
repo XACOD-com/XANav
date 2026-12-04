@@ -230,6 +230,26 @@
   #ldList .wait .s { color: #4b1fd1; animation: blink 1s ease-in-out infinite; } @keyframes blink { 50% { opacity: .25; } }
   #mapNote { display: none; position: absolute; top: 2.4vh; left: 50%; transform: translateX(-50%); z-index: 3; background: var(--card);
     color: var(--text); font-size: 2vh; padding: 0.9vh 1.8vh; border-radius: 1.4vh; box-shadow: var(--shadow); white-space: nowrap; }
+  #diag { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 60; background: var(--panel); color: var(--text);
+    flex-direction: column; font-size: 2.3vh; }
+  #diag.open { display: flex; }
+  #dgHead { display: flex; align-items: center; padding: 1.6vh 2.4vh; }
+  #dgHead b { font-size: 3.4vh; flex: 1; }
+  .dgBtn { height: 7vh; padding: 0 2.4vh; margin-left: 1.4vh; border: 0; border-radius: 1.6vh; background: var(--card); color: var(--text);
+    font-size: 2.4vh; font-weight: 600; box-shadow: var(--shadow); }
+  .dgBtn.main { background: var(--accent); color: #fff; } .dgBtn.rec { background: #dc2626; color: #fff; }
+  #dgTabs { display: flex; padding: 0 2.4vh; }
+  #dgTabs button { border: 0; background: none; color: var(--muted); font-size: 2.4vh; font-weight: 600; padding: 1.2vh 2vh; border-bottom: 0.5vh solid transparent; }
+  #dgTabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  #dgTabs i { font-style: normal; color: #dc2626; }
+  #dgFilter { display: none; margin: 1vh 2.4vh 0; height: 6vh; border-radius: 1.4vh; border: 0; padding: 0 1.8vh; font-size: 2.4vh; background: var(--card); color: var(--text); }
+  #diag.filter #dgFilter { display: block; }
+  #dgBody { flex: 1; overflow: auto; padding: 1.4vh 2.4vh 3vh; -webkit-overflow-scrolling: touch; }
+  .dgRow { padding: 0.9vh 0; border-bottom: 1px solid rgba(128,128,128,.18); word-break: break-all; }
+  .dgRow small { color: var(--muted); } .dgRow code { font: 2vh/1.4 ui-monospace, monospace; }
+  .dgApp { background: var(--card); border-radius: 1.6vh; padding: 1.4vh 1.8vh; margin-bottom: 1.4vh; }
+  .dgApp button, .dgOpen { margin: 0.8vh 1vh 0 0; padding: 0.8vh 1.4vh; border: 0; border-radius: 1vh; background: var(--accent); color: #fff; font-size: 2vh; }
+  .dgNew { color: #16a34a; } .dgOld { color: #dc2626; text-decoration: line-through; }
   #ldPowered { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); opacity: .9; }
   #credit { position: absolute; right: 1.2vh; bottom: 1vh; z-index: 2; font-size: 1.7vh; color: var(--muted); background: var(--card);
     padding: 0.5vh 1.2vh; border-radius: 1.2vh; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
@@ -338,11 +358,26 @@
       <button id="endBtn">End</button>
     </div>
     <div class="grow"></div>
+    <button class="dockBtn" id="diagBtn" title="Car info">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3.5 17.3a1.8 1.8 0 0 0 2.5 2.5l5.8-5.8a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.3-.4-.4-2.3z"/></svg>
+      <span class="lbl">Car info</span>
+    </button>
     <button class="dockBtn" id="nightBtn" title="Day / night map">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>
     </button>
     <div id="clock">--:--</div>
   </nav>
+</div>
+<div id="diag">
+  <div id="dgHead">
+    <b>Car info</b>
+    <button id="dgRec" class="dgBtn">● Record</button>
+    <button id="dgShare" class="dgBtn main">Send report</button>
+    <button id="dgClose" class="dgBtn">Close</button>
+  </div>
+  <div id="dgTabs"><button data-t="over" class="on">Overview</button><button data-t="apps">Car apps</button><button data-t="events">Events <i id="dgCount"></i></button><button data-t="settings">Settings</button><button data-t="props">Properties</button></div>
+  <input id="dgFilter" placeholder="Filter…" autocomplete="off">
+  <div id="dgBody"></div>
 </div>
 <div id="loading">
   <img id="ldLogo" src="brand/splash-logo.png" alt="XANAV">
@@ -1723,6 +1758,72 @@ $('simBtn').onclick = () => {
 $('fastBtn').onclick = () => { mult = mult === 1 ? 4 : mult === 4 ? 10 : 1; $('fastBtn').textContent = mult + '×'; $('fastBtn').classList.toggle('on', mult > 1); };
 $('nightBtn').onclick = () => {
   manualTheme = true; setNight(!night);
+};
+
+// ================= Car info: what the head unit reports (canbox, MCU, settings) — for fixing car problems =================
+const dg = { tab: 'over', data: null, events: [], rec: false };
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function dgLoad() {
+  try { dg.data = JSON.parse(window.XANavAndroid.diagReport()); } catch (e) { dg.data = { error: String(e?.message || e) }; }
+}
+function dgRender() {
+  const A = window.XANavAndroid?.diagReport, body = $('dgBody'), d = dg.data || {}, f = $('dgFilter').value.trim().toLowerCase();
+  document.querySelectorAll('#dgTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === dg.tab));
+  $('diag').classList.toggle('filter', dg.tab === 'settings' || dg.tab === 'props');
+  $('dgCount').textContent = dg.events.length ? '(' + dg.events.length + ')' : '';
+  if (!A) { body.innerHTML = '<div class="dgRow">Car info works inside the XANav app on the head unit.</div>'; return; }
+  if (dg.tab === 'over') {
+    const dev = d.device || {};
+    body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
+      `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
+      `<div class="dgRow"><small>USB devices</small><br>${esc((d.usb || []).join(', ') || '—')}</div>` +
+      `<div class="dgRow"><small>buttons / input devices</small><br>${esc((d.inputs || []).join(' | ') || '—')}</div>` +
+      `<div class="dgRow"><button class="dgOpen" data-set="dev">Open developer options</button><button class="dgOpen" data-set="about">Open About (tap Build number 7×)</button></div>` +
+      (d.error ? `<div class="dgRow">error: ${esc(d.error)}</div>` : '');
+  } else if (dg.tab === 'apps') {
+    body.innerHTML = (d.carApps || []).map(a => `<div class="dgApp"><b>${esc(a.label)}</b> <small>${esc(a.pkg)} · ${esc(a.version)}${a.system ? ' · system' : ''}</small><br>` +
+      (a.screens || []).map(c => `<button data-pkg="${esc(a.pkg)}" data-cls="${esc(c)}">${esc(c.replace(a.pkg, '').replace(/^\./, ''))}</button>`).join('') + '</div>').join('') ||
+      '<div class="dgRow">No car apps found.</div>';
+  } else if (dg.tab === 'events') {
+    body.innerHTML = `<div class="dgRow"><small>Tap <b>● Record</b>, then open and close a door, put the car in reverse, press steering buttons… every value the head unit changes appears here.</small></div>` +
+      dg.events.slice().reverse().map(e => `<div class="dgRow"><small>${e.t} · ${e.kind}</small> <code>${esc(e.key)}</code><br>` +
+        `<span class="dgOld">${esc(e.from)}</span> → <span class="dgNew">${esc(e.to)}</span></div>`).join('');
+  } else {
+    const src = dg.tab === 'settings' ? d.settings || {} : d.props || {};
+    const keys = Object.keys(src).filter(k => !f || k.toLowerCase().includes(f) || String(src[k]).toLowerCase().includes(f));
+    body.innerHTML = `<div class="dgRow"><small>${keys.length} values</small></div>` +
+      keys.slice(0, 600).map(k => `<div class="dgRow"><code>${esc(k)}</code> = ${esc(src[k])}</div>`).join('');
+  }
+}
+window.diagEvent = e => {
+  e.t = new Date().toTimeString().slice(0, 8); dg.events.push(e); if (dg.events.length > 500) dg.events.shift();
+  if ($('diag').classList.contains('open') && (dg.tab === 'events' || true)) dgRender();
+};
+function dgText() {                               // plain-text report to send
+  const d = dg.data || {}, L = ['XANav car report · ' + new Date().toString(), ''];
+  L.push('== Device'); Object.entries(d.device || {}).forEach(([k, v]) => L.push(k + ': ' + v));
+  L.push('serial: ' + (d.serial || []).join(', '), 'usb: ' + (d.usb || []).join(', '), 'inputs: ' + (d.inputs || []).join(' | '), '');
+  L.push('== Recorded events (' + dg.events.length + ')'); dg.events.forEach(e => L.push(`${e.t} ${e.kind} ${e.key}: ${e.from} -> ${e.to}`)); L.push('');
+  L.push('== Car apps'); (d.carApps || []).forEach(a => { L.push(`${a.label} (${a.pkg} ${a.version}${a.system ? ', system' : ''})`); (a.screens || []).forEach(c => L.push('   ' + c)); }); L.push('');
+  L.push('== Settings'); Object.entries(d.settings || {}).forEach(([k, v]) => L.push(k + ' = ' + v)); L.push('');
+  L.push('== Properties'); Object.entries(d.props || {}).forEach(([k, v]) => L.push(k + ' = ' + v));
+  return L.join('\n');
+}
+$('diagBtn').onclick = () => { $('diag').classList.add('open'); if (window.XANavAndroid?.diagReport) dgLoad(); dgRender(); };
+$('dgClose').onclick = () => { $('diag').classList.remove('open'); };
+$('dgTabs').onclick = e => { const b = e.target.closest('button'); if (b) { dg.tab = b.dataset.t; dgRender(); } };
+$('dgFilter').oninput = () => dgRender();
+$('dgRec').onclick = () => {
+  if (!window.XANavAndroid?.diagRecord) return;
+  dg.rec = !dg.rec; window.XANavAndroid.diagRecord(dg.rec);
+  $('dgRec').textContent = dg.rec ? '■ Stop' : '● Record'; $('dgRec').classList.toggle('rec', dg.rec);
+  if (dg.rec) { dg.tab = 'events'; dgRender(); }
+};
+$('dgShare').onclick = () => { if (!window.XANavAndroid?.diagShare) return; if (!dg.data) dgLoad(); window.XANavAndroid.diagShare(dgText()); };
+$('dgBody').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
+  if (r !== 'ok') { b.textContent = '✕ ' + r; b.style.background = '#dc2626'; }
 };
 </script>
 </body>

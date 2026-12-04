@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private LocationManager lm;
     private TileCache tiles;
+    private Diag diag;
     private Updater updater;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean pageReady = false, appStarted = false;
@@ -74,6 +75,7 @@ public class MainActivity extends Activity {
         Tls.init(this);                                     // trust Let's Encrypt on older units (search, routing, weather)
         tiles = new TileCache(this);
         updater = new Updater(this, this::js);
+        diag = new Diag(this, this::js);
 
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);              // same white as the launch screen: no flash
@@ -370,6 +372,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface public boolean isApp() { return true; }
         @JavascriptInterface public void started() { appStarted = true; log("app started"); ui.postDelayed(updater::check, 5000); }
         @JavascriptInterface public void installUpdate() { updater.install(); }
+        // ---- Car info screen
+        @JavascriptInterface public String diagReport() { return diag.report(); }
+        @JavascriptInterface public void diagRecord(boolean on) { diag.record(on); }
+        @JavascriptInterface public String diagOpen(String pkg, String cls) { return diag.open(pkg, cls); }
+        @JavascriptInterface public String diagSettings(String which) { return diag.openSettings(which); }
+        @JavascriptInterface public void diagShare(String text) { ui.post(() -> diag.share(text)); }
         @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
         @JavascriptInterface public void media(String action) {
             ui.post(() -> {
@@ -394,6 +402,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (diag != null) diag.record(false);
         if (lm != null) { lm.removeUpdates(gpsListener); lm.removeUpdates(networkListener); }
         if (current != null) current.unregisterCallback(mediaCb);
         if (web != null) web.destroy();
