@@ -18,6 +18,9 @@ def main():
     v = sys.argv[1].lstrip('v')
     if git('status', '--porcelain'): sys.exit('commit your changes first')
     subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'build_android.py')], check=True, env=dict(os.environ, XANAV_VERSION=v))
+    # gate: the packaged app must start cleanly on the head unit's engine (Android 8.1, WebView 61)
+    if subprocess.run(['node', os.path.join(ROOT, 'tools', 'test', 'old-webview.mjs')]).returncode != 0:
+        sys.exit('NOT released: the app fails on the head unit\'s old WebView (see above, screenshot in tools/test/old-webview-last.png)')
     # one-commit `apk` branch holding only the signed APK + its version (force-pushed, so no history bloat)
     with tempfile.TemporaryDirectory() as tmp:
         ver = os.path.join(tmp, 'VERSION'); open(ver, 'w').write(v + '\n')
