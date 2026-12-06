@@ -78,13 +78,18 @@ class Updater {
                 int id = pi.createSession(params);
                 try (PackageInstaller.Session s = pi.openSession(id)) {
                     HttpURLConnection c = open(apkUrl);
-                    long total = c.getContentLengthLong(), done = 0; int last = -1;
+                    long total = c.getContentLengthLong(), done = 0, t0 = System.currentTimeMillis(), lastAt = 0; int last = -1;
                     try (InputStream in = c.getInputStream(); OutputStream out = s.openWrite("XANav.apk", 0, total > 0 ? total : -1)) {
                         byte[] b = new byte[65536]; int n;
                         while ((n = in.read(b)) > 0) {
                             out.write(b, 0, n); done += n;
                             int pct = total > 0 ? (int) (done * 100 / total) : -1;
-                            if (pct != last && pct % 5 == 0) { last = pct; js.run("window.updateStatus&&updateStatus('Downloading " + pct + "%')"); }
+                            long now = System.currentTimeMillis();
+                            if (pct != last || now - lastAt > 500) {                // every 1 % (or twice a second when the size is unknown)
+                                last = pct; lastAt = now;
+                                long speed = done * 1000 / Math.max(1, now - t0);
+                                js.run("window.updateProgress&&updateProgress(" + pct + "," + done + "," + total + "," + speed + ")");
+                            }
                         }
                         s.fsync(out);
                     }

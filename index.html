@@ -167,6 +167,10 @@
   #update { position: absolute; left: 50%; bottom: 3vh; transform: translateX(-50%); z-index: 6; display: none; align-items: center; gap: 1.6vh;
     background: #4b1fd1; color: #fff; border-radius: 3vh; padding: 1vh 1vh 1vh 2.6vh; box-shadow: var(--shadow); font-size: 2.5vh; white-space: nowrap; }
   #update button { border: 0; border-radius: 2.2vh; font-size: 2.4vh; font-weight: 700; cursor: pointer; }
+  #updBar { display: none; position: absolute; left: 2.6vh; right: 2.6vh; bottom: 0.7vh; height: 0.6vh; margin: 0 !important;
+    border-radius: 0.3vh; background: rgba(255,255,255,.25); overflow: hidden; }
+  #updBar b { display: block; height: 100%; width: 0; background: #fff; border-radius: 0.3vh; transition: width .3s linear; }
+  #update.busy { padding-bottom: 2vh; }
   #updBtn { background: #fff; color: #4b1fd1; padding: 1.2vh 2.6vh; }
   #updLater { background: transparent; color: #fff; padding: 1vh 1.4vh; opacity: .8; }
   #hint { cursor: pointer; }
@@ -309,7 +313,7 @@
       </div>
     </div>
     <div id="limit" title="Speed limit"><span id="limitVal">–</span></div>
-    <div id="update"><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
+    <div id="update"><i id="updBar"><b></b></i><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
     <div id="hint">🔍  Where to? — search or tap the map</div>
     <div id="searchPanel">
       <div id="searchBar">
@@ -1099,10 +1103,15 @@ async function prefetchRoute(route) {
     }
   }
   const urls = [...want].map(k => { const [z, x, y] = k.split('/'); return tmpl.replace('{z}', z).replace('{x}', x).replace('{y}', y); });
-  let i = 0, ok = 0;
-  const worker = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u); if (r.ok) ok++; } catch {} } };
+  let i = 0, ok = 0, doneN = 0, shown = -1;
+  const show = () => {                                   // "Saving map for this route 37%"
+    const pct = Math.floor(doneN * 100 / urls.length);
+    if (pct === shown || nav.route !== route) return; shown = pct;
+    $('hint').textContent = `⬇ Saving map for this route ${pct}% (${doneN}/${urls.length})`; $('hint').style.display = 'block';
+  };
+  const worker = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u); if (r.ok) ok++; } catch {} doneN++; show(); } };
   await Promise.all([worker(), worker(), worker(), worker()]);
-  if (ok && nav.route === route) { $('hint').textContent = `✓ Map for this route saved offline`; $('hint').style.display = 'block';
+  if (nav.route === route) { $('hint').textContent = ok ? `✓ Map for this route saved offline (${ok}/${urls.length})` : '✕ Could not save the map for this route'; $('hint').style.display = 'block';
     setTimeout(() => { if (nav.mode === 'nav') $('hint').style.display = 'none'; }, 3500); }
 }
 function endRoute() {
@@ -1795,8 +1804,17 @@ window.showUpdate = (u) => {
   $('updBtn').style.display = ''; $('updBtn').disabled = false; $('update').style.display = 'flex';
 };
 window.updateStatus = (t) => { $('updText').textContent = t; $('update').style.display = 'flex';
-  $('updBtn').style.display = /Downloading|Installing/.test(t) ? 'none' : ''; };
-$('updBtn').onclick = () => { $('updText').textContent = 'Starting download…'; $('updBtn').style.display = 'none'; window.XANavAndroid?.installUpdate?.(); };
+  const busy = /Downloading|Installing|Starting/.test(t);
+  $('updBtn').style.display = busy ? 'none' : ''; $('update').classList.toggle('busy', busy); $('updBar').style.display = busy ? 'block' : 'none';
+  if (/Installing/.test(t)) $('updBar').firstChild.style.width = '100%'; };
+// download progress of an update: bar + "Downloading 42% · 4.6 / 11.1 MB · 850 KB/s"
+const mb = b => (b / 1048576).toFixed(1);
+window.updateProgress = (pct, done, total, speed) => {
+  const sp = speed >= 1048576 ? mb(speed) + ' MB/s' : Math.round(speed / 1024) + ' KB/s';
+  updateStatus(pct >= 0 ? `Downloading ${pct}% · ${mb(done)} / ${mb(total)} MB · ${sp}` : `Downloading ${mb(done)} MB · ${sp}`);
+  $('updBar').firstChild.style.width = (pct >= 0 ? pct : 30) + '%';
+};
+$('updBtn').onclick = () => { updateStatus('Starting download…'); $('updBtn').style.display = 'none'; window.XANavAndroid?.installUpdate?.(); };
 $('updLater').onclick = () => { $('update').style.display = 'none'; };
 
 // ================= Controls =================
