@@ -1115,7 +1115,7 @@ async function prefetchRoute(route) {
     setTimeout(() => { if (nav.mode === 'nav') $('hint').style.display = 'none'; }, 3500); }
 }
 function endRoute() {
-  gps.snapped = null;
+  gps.snapped = null; gps.along = null;
   nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null;
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
@@ -1158,16 +1158,68 @@ function onFix(p) {
   $('gpsDot').classList.add('ok');
   $('gpsText').textContent = `±${Math.round(gps.acc)} m`;
   if (first && !nav.sim) { car.pos = pos.slice(); goFollow(); autoTheme(); }
+  if (nav.mode !== 'nav' && !nav.sim) {                 // free drive: sit on the road, not beside it
+    try { loadRoads(pos); const r = gps.speed > 1 ? snapRoad(pos, gps.heading) : null; gps.snapped = r ? r.pos : null; gps.roadBearing = r ? r.bearing : null; }
+    catch (e) { gps.snapped = null; }
+  }
   if (nav.mode === 'nav' && !nav.sim) {
     const s = snapToRoute(pos);
     gps.snapped = s.off < 35 ? s.point : null;          // close to the road: draw the car on it
     gps.fixAt = performance.now();
     nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
+    gps.along = s.off < 35 ? s.along : null;
     if (s.off > 60 && Date.now() - nav.lastReroute > 10000) {     // off the route: plan a new one
       nav.lastReroute = Date.now(); startRoute(nav.dest);
     }
   }
 }
+// ================= Keep the car on the road (free drive), like Neshan / Waze =================
+// Roads come from the map tiles already on screen; GPS (±5–15 m) is pulled onto the nearest road that runs
+// in the car's direction. Segments are kept in a local metre grid around the car, so per-frame snapping is cheap.
+const roads = { o: null, at: 0, segs: [] };
+const ROAD = /^(motorway|trunk|primary|secondary|tertiary|minor|service|busway)$/;
+function loadRoads(p) {
+  if (roads.o && dist(roads.o, p) < 150 && performance.now() - roads.at < 15000) return;
+  roads.segs = []; roads.o = p.slice(); roads.at = performance.now();
+  if (!map.getSource(VECTOR_SRC)) return;
+  let feats = []; try { feats = map.querySourceFeatures(VECTOR_SRC, { sourceLayer: 'transportation' }); } catch (e) { return; }
+  const kx = Math.cos(rad(p[1])) * 111320, ky = 110540; roads.kx = kx; roads.ky = ky;
+  const L = g => g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+  const seen = new Set();
+  for (const f of feats) {
+    if (!ROAD.test(f.properties?.class || '') || f.properties?.brunnel === 'tunnel') continue;
+    const oneway = f.properties?.oneway === 1 || f.properties?.oneway === true;
+    for (const line of L(f.geometry)) for (let i = 1; i < line.length; i++) {
+      const ax = (line[i - 1][0] - p[0]) * kx, ay = (line[i - 1][1] - p[1]) * ky, bx = (line[i][0] - p[0]) * kx, by = (line[i][1] - p[1]) * ky;
+      if (Math.min(Math.abs(ax), Math.abs(bx)) > 400 || Math.min(Math.abs(ay), Math.abs(by)) > 400) continue;
+      const k = Math.round(ax) + ',' + Math.round(ay) + ',' + Math.round(bx) + ',' + Math.round(by); if (seen.has(k)) continue; seen.add(k);  // tiles repeat roads
+      roads.segs.push([ax, ay, bx, by, (Math.atan2(bx - ax, by - ay) * 180 / Math.PI + 360) % 360, oneway]);
+    }
+  }
+}
+// nearest road point (within `maxOff` m) whose direction fits `heading`; → { pos, bearing } or null
+function snapRoad(p, heading, maxOff = 18) {
+  if (!roads.o || !roads.segs.length) return null;
+  const kx = roads.kx, ky = roads.ky, px = (p[0] - roads.o[0]) * kx, py = (p[1] - roads.o[1]) * ky;
+  let best = null, bestScore = Infinity;
+  for (const s of roads.segs) {
+    const dx = s[2] - s[0], dy = s[3] - s[1], L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((px - s[0]) * dx + (py - s[1]) * dy) / L));
+    const qx = s[0] + dx * t, qy = s[1] + dy * t, off = Math.hypot(px - qx, py - qy);
+    if (off > maxOff) continue;
+    let b = s[4], turn = 0;
+    if (heading != null) {
+      turn = Math.abs(angDiff(heading, b));
+      if (!s[5] && turn > 90) { b = (b + 180) % 360; turn = 180 - turn; }   // two-way road: drive either way
+      if (turn > 55) continue;                                            // crossing street, not ours
+    }
+    const score = off + turn * 0.15;
+    if (score < bestScore) { bestScore = score; best = { pos: [roads.o[0] + qx / kx, roads.o[1] + qy / ky], bearing: b }; }
+  }
+  return best;
+}
+
+window.__xaTest = { roads, snapRoad, loadRoads, car, gps };   // for tests
 function onFixError(e) {
   window.ld?.('gps', e.code === 1 ? 'bad' : 'wait', 'GPS', e.code === 1 ? 'location permission not given' : 'waiting for satellites…');
   $('gpsDot').classList.remove('ok');
@@ -1403,13 +1455,20 @@ function tick(now) {
   } else if (gps.pos) {
     // real GPS (one fix a second): keep the car moving at its real speed and direction between fixes,
     // gently pulled onto each new fix — steady motion instead of jump-and-stop
-    const base = (nav.mode === 'nav' && gps.snapped) || gps.pos;
     const ahead = gps.speed > 1.5 && gps.heading != null ? gps.speed * Math.min(1.5, (now - (gps.fixAt || now)) / 1000) : 0;
-    const tgt = ahead ? offsetPos(base, gps.heading, ahead) : base;
+    let tgt, roadB = null;
+    if (nav.mode === 'nav' && gps.along != null) {           // follow the route line itself (curves included)
+      const pt = pointAt(Math.min(nav.route.total, gps.along + ahead)); tgt = pt.pos; roadB = pt.bearing;
+    } else {
+      const base = gps.snapped || gps.pos;
+      tgt = ahead ? offsetPos(base, gps.roadBearing ?? gps.heading, ahead) : base;
+      if (gps.snapped) { const r = snapRoad(tgt, gps.roadBearing ?? gps.heading, 25); if (r) { tgt = r.pos; roadB = r.bearing; } }
+    }
     const k = Math.min(1, dt * 5);
     car.pos = [car.pos[0] + (tgt[0] - car.pos[0]) * k, car.pos[1] + (tgt[1] - car.pos[1]) * k];
     const moving = gps.speed > 1.5;
     if (nav.mode === 'nav' && (!moving || gps.heading == null)) targetBearing = pointAt(nav.traveled + 0.01).bearing;  // stopped: face along the route
+    else if (moving && roadB != null) targetBearing = roadB;                     // on a road: face along it (no GPS wobble)
     else if (gps.heading != null) targetBearing = gps.heading;
     speedKmh = gps.speed * 3.6;
   }
@@ -1854,6 +1913,8 @@ function dgRender() {
   if (dg.tab === 'over') {
     const dev = d.device || {};
     body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
+      `<div class="dgRow"><small>music display</small><br>${esc(window.XANavAndroid.diagMedia?.() || '?').replace(/\n/g, '<br>')}` +
+      `<br><button class="dgOpen" data-music="1">Turn on music access</button></div>` +
       `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
       `<div class="dgRow"><small>problems seen</small><br>${esc((window.__xErr || []).join(' | ') || 'none')}</div>` +
       `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
@@ -1893,7 +1954,9 @@ function dgText() {                               // plain-text report to send
   const d = dg.data || {}, L = ['XANav car report · ' + new Date().toString(), ''];
   L.push('== Device'); Object.entries(d.device || {}).forEach(([k, v]) => L.push(k + ': ' + v));
   L.push('smoothness: ' + perf.fps + ' fps, level ' + perf.level + (OLD_GPU ? ', old graphics' : ''), 'problems: ' + ((window.__xErr || []).join(' | ') || 'none'),
-         'map server: ' + JSON.stringify(window.__xNet || {}), 'can write settings: ' + d.canWriteSettings);
+         'map server: ' + JSON.stringify(window.__xNet || {}), 'can write settings: ' + d.canWriteSettings,
+         'music: ' + (window.XANavAndroid?.diagMedia?.() || '?').replace(/\n/g, ' | '),
+         'roads near car: ' + roads.segs.length + ' segments · snapped: ' + !!gps.snapped);
   L.push('serial: ' + (d.serial || []).join(', '), 'usb: ' + (d.usb || []).join(', '), 'inputs: ' + (d.inputs || []).join(' | '), '');
   L.push('== Recorded events (' + dg.events.length + ')'); dg.events.forEach(e => L.push(`${e.t} ${e.kind} ${e.key}: ${e.from} -> ${e.to}`)); L.push('');
   L.push('== Sounds playing at report time'); (d.sounds || []).forEach(x => L.push(x)); L.push('');
@@ -1945,6 +2008,7 @@ $('dgShare').onclick = () => {
 };
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.music) { window.XANavAndroid.openMediaAccess?.(); return; }
   if (b.dataset.vol) { window.XANavAndroid.diagSetVolume?.(Number(b.dataset.vol), Number(b.dataset.to)); dgRender(); return; }
   const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
   if (r !== 'ok') { b.textContent = '✕ ' + r; b.style.background = '#dc2626'; }

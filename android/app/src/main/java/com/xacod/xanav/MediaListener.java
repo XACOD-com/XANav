@@ -15,8 +15,8 @@ public class MediaListener extends NotificationListenerService {
     @Override public void onListenerConnected() { live = this; }
     @Override public void onListenerDisconnected() { if (live == this) live = null; }
 
-    @Override public void onNotificationPosted(StatusBarNotification sbn) { Diag.onNotification("posted", describe(sbn)); }
-    @Override public void onNotificationRemoved(StatusBarNotification sbn) { Diag.onNotification("removed", describe(sbn)); }
+    @Override public void onNotificationPosted(StatusBarNotification sbn) { Diag.onNotification("posted", describe(sbn)); MainActivity.mediaNotification(sbn, false); }
+    @Override public void onNotificationRemoved(StatusBarNotification sbn) { Diag.onNotification("removed", describe(sbn)); MainActivity.mediaNotification(sbn, true); }
 
     static String describe(StatusBarNotification sbn) {
         StringBuilder b = new StringBuilder(sbn.getPackageName());

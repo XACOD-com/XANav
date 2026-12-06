@@ -123,6 +123,9 @@ public class MainActivity extends Activity {
                 ui.postDelayed(MainActivity.this::startMedia, 4000);
             }
         });
+        android.content.IntentFilter mf = new android.content.IntentFilter();
+        for (String a : META_ACTIONS) mf.addAction(a);
+        try { registerReceiver(metaReceiver, mf); } catch (Exception ignored) { }
         setContentView(web);
         hideSystemBars();
         web.loadUrl(START_URL);
@@ -320,10 +323,91 @@ public class MainActivity extends Activity {
 
     private String lastArtKey = null, lastArtData = null;
 
+    // ---- music players that do not use the standard media session: their "song changed" broadcast or their notification
+    private String fbTitle, fbArtist, fbSource, fbVia; private boolean fbPlaying; private long fbAt;
+    static final String[] META_ACTIONS = { "com.android.music.metachanged", "com.android.music.playstatechanged", "com.spotify.music.metadatachanged",
+            "com.spotify.music.playbackstatechanged", "com.sec.android.app.music.metachanged", "com.miui.player.metachanged", "com.htc.music.metachanged",
+            "com.andrew.apollo.metachanged", "com.maxmpz.audioplayer.TRACK_CHANGED", "com.android.bluetooth.a2dpsink.metachanged",
+            "com.syu.music.metachanged", "com.syu.bt.metachanged", "com.microntek.music.metachanged", "com.ts.music.metachanged" };
+    private final android.content.BroadcastReceiver metaReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            String t = str(i, "track", "title", "TRACK", "name");
+            if (t == null) { if (i.hasExtra("playing")) { fbPlaying = i.getBooleanExtra("playing", fbPlaying); pushMedia(); } return; }
+            fbTitle = t; fbArtist = str(i, "artist", "ARTIST"); fbPlaying = i.getBooleanExtra("playing", true);
+            fbSource = sourceName(str(i, "package", "pkg"), i.getAction()); fbVia = "broadcast " + i.getAction(); fbAt = System.currentTimeMillis();
+            log("music broadcast " + i.getAction() + ": " + t);
+            pushMedia();
+        }
+    };
+    private static String str(Intent i, String... keys) {
+        for (String k : keys) { Object v = i.getExtras() == null ? null : i.getExtras().get(k); if (v != null && !String.valueOf(v).isEmpty()) return String.valueOf(v); }
+        return null;
+    }
+    private String sourceName(String pkg, String action) {
+        try { if (pkg != null) return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)).toString(); } catch (Exception ignored) { }
+        if (action != null && action.contains("spotify")) return "Spotify";
+        if (action != null && (action.contains("bt") || action.contains("bluetooth") || action.contains("a2dp"))) return "Bluetooth";
+        return "Music";
+    }
+
+    /** Called by MediaListener for every notification: music players show the song there even without a media session. */
+    static void mediaNotification(android.service.notification.StatusBarNotification sbn, boolean removed) {
+        MainActivity a = self; if (a == null) return;
+        a.ui.post(() -> a.onMediaNotification(sbn, removed));
+    }
+    private void onMediaNotification(android.service.notification.StatusBarNotification sbn, boolean removed) {
+        try {
+            android.os.Bundle x = sbn.getNotification().extras;
+            Object tok = x.get(android.app.Notification.EXTRA_MEDIA_SESSION);
+            if (tok instanceof android.media.session.MediaSession.Token && !removed) {   // a real session we may have missed
+                MediaController c = new MediaController(this, (android.media.session.MediaSession.Token) tok);
+                if (current == null || !current.getPackageName().equals(c.getPackageName())) {
+                    if (current != null) current.unregisterCallback(mediaCb);
+                    current = c; current.registerCallback(mediaCb, ui); log("music session from notification: " + c.getPackageName());
+                }
+                pushMedia(); return;
+            }
+            String pkg = sbn.getPackageName();
+            boolean music = android.app.Notification.CATEGORY_TRANSPORT.equals(sbn.getNotification().category)
+                    || pkg.matches("(?i).*(music|player|audio|bt|bluetooth|a2dp|radio|spotify|podcast).*");
+            if (!music) return;
+            if (removed) { if (fbVia != null && fbVia.endsWith(pkg)) { fbTitle = null; pushMedia(); } return; }
+            CharSequence t = x.getCharSequence(android.app.Notification.EXTRA_TITLE), s2 = x.getCharSequence(android.app.Notification.EXTRA_TEXT);
+            if (t == null || t.length() == 0) return;
+            fbTitle = t.toString(); fbArtist = s2 == null ? null : s2.toString(); fbPlaying = true;
+            fbSource = sourceName(pkg, null); fbVia = "notification " + pkg; fbAt = System.currentTimeMillis();
+            pushMedia();
+        } catch (Exception e) { log("music notification: " + e); }
+    }
+
+    private void pushFallback() {
+        try {
+            if (fbTitle == null || System.currentTimeMillis() - fbAt > 30 * 60 * 1000) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
+            JSONObject o = new JSONObject();
+            o.put("title", fbTitle); if (fbArtist != null) o.put("artist", fbArtist); o.put("source", fbSource == null ? "Music" : fbSource);
+            js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(" + fbPlaying + ")");
+        } catch (Exception ignored) { }
+    }
+
+    /** For the car report: why music does / does not show. */
+    String mediaInfo() {
+        StringBuilder b = new StringBuilder();
+        b.append("music access: ").append(mediaAccessGranted() ? "on" : "OFF").append('\n');
+        try {
+            if (msm != null) for (MediaController c : msm.getActiveSessions(new ComponentName(this, MediaListener.class))) {
+                PlaybackState st = c.getPlaybackState(); MediaMetadata m = c.getMetadata();
+                b.append("session ").append(c.getPackageName()).append(" state ").append(st == null ? "?" : st.getState())
+                 .append(" title ").append(m == null ? "-" : m.getString(MediaMetadata.METADATA_KEY_TITLE)).append('\n');
+            } else b.append("sessions: not started\n");
+        } catch (Exception e) { b.append("sessions: ").append(e).append('\n'); }
+        b.append("showing: ").append(current != null ? "session " + current.getPackageName() : fbTitle != null ? fbVia + " · " + fbTitle : "nothing");
+        return b.toString();
+    }
+
     private void pushMedia() {
         try {
             MediaMetadata m = current == null ? null : current.getMetadata();
-            if (m == null) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
+            if (m == null || m.getString(MediaMetadata.METADATA_KEY_TITLE) == null) { pushFallback(); return; }
             String title = m.getString(MediaMetadata.METADATA_KEY_TITLE);
             String artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST);
             if (artist == null) artist = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
@@ -380,6 +464,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String diagShare(String text) { return diag.share(text, null); }
         @JavascriptInterface public String diagMail(String text, String to) { return diag.share(text, to); }
         @JavascriptInterface public void logLine(String line) { log("page: " + line); }
+        @JavascriptInterface public String diagMedia() { return mediaInfo(); }
         @JavascriptInterface public String diagVolumes() { return diag.volumes(); }
         @JavascriptInterface public String diagSetVolume(int stream, int vol) { return diag.setVolume(stream, vol); }
         @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
@@ -407,6 +492,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (diag != null) diag.record(false);
+        try { unregisterReceiver(metaReceiver); } catch (Exception ignored) { }
         if (lm != null) { lm.removeUpdates(gpsListener); lm.removeUpdates(networkListener); }
         if (current != null) current.unregisterCallback(mediaCb);
         if (web != null) web.destroy();
