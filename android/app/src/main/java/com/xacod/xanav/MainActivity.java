@@ -377,8 +377,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void diagRecord(boolean on) { diag.record(on); }
         @JavascriptInterface public String diagOpen(String pkg, String cls) { return diag.open(pkg, cls); }
         @JavascriptInterface public String diagSettings(String which) { return diag.openSettings(which); }
-        @JavascriptInterface public void diagShare(String text) { ui.post(() -> diag.share(text)); }
-        @JavascriptInterface public void diagMail(String text, String to) { ui.post(() -> diag.share(text, to)); }
+        @JavascriptInterface public String diagShare(String text) { return diag.share(text, null); }
+        @JavascriptInterface public String diagMail(String text, String to) { return diag.share(text, to); }
+        @JavascriptInterface public void logLine(String line) { log("page: " + line); }
         @JavascriptInterface public String diagVolumes() { return diag.volumes(); }
         @JavascriptInterface public String diagSetVolume(int stream, int vol) { return diag.setVolume(stream, vol); }
         @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }

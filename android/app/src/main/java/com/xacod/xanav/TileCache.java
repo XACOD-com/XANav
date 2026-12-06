@@ -153,7 +153,7 @@ class TileCache {
     // ---------------------------------------------------------------- search / routing / weather / speed limits
     // fetched by the app (not the WebView) so they work on units whose WebView cannot reach them
     static boolean isApi(String host) {
-        return host != null && (host.equals("photon.komoot.io") || host.equals("router.project-osrm.org")
+        return host != null && (host.equals("photon.komoot.io") || host.equals("router.project-osrm.org") || host.equals("routing.openstreetmap.de")
                 || host.equals("api.open-meteo.com") || host.equals("overpass-api.de"));
     }
 

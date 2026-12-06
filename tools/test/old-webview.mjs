@@ -24,13 +24,14 @@ await new Promise(r => server.once('listening', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 import crypto from 'crypto';
 const SEED = path.join(ROOT, 'seed');
+// (blocked case also blocks the first routing server)
 let failed = false;
 
 // scenario: normal internet, then an internet line that blocks the main map server (backup must take over)
 async function run(name, blockMain) {
   const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
   if (blockMain) args.push('--proxy-pac-url=data:application/x-javascript-config;base64,' +
-    Buffer.from('function FindProxyForURL(u,h){return /openfreemap/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
+    Buffer.from('function FindProxyForURL(u,h){return /openfreemap|project-osrm/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
   const b = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args });
   let bad = false;
   try {
@@ -52,16 +53,16 @@ async function run(name, blockMain) {
     await p.goto(`${origin}/web/index.html?day`);
     await p.waitForFunction(() => !document.getElementById('loading'), { timeout: 60000 }).catch(() => {});
     await new Promise(r => setTimeout(r, 3000));
-    if (!blockMain) {
-      await p.click('#workBtn').catch(() => {});              // plan a route: search + routing + turn card
-      await new Promise(r => setTimeout(r, 7000));
+    {
+      await p.click('#workBtn').catch(() => {});              // plan a route (blocked case: the backup router must answer)
+      await p.waitForFunction(() => getComputedStyle(document.getElementById('turn')).display !== 'none', { timeout: 45000 }).catch(() => {});
       if (!await p.evaluate(() => getComputedStyle(document.getElementById('turn')).display !== 'none')) { console.error(`✕ [${name}] route to Office did not start`); bad = true; }
     }
     const st = await p.evaluate(() => ({ errs: window.__xErr || [], map: window.__xMap, car: window.__xCar, loader: !!document.getElementById('loading'),
       credit: document.getElementById('creditMore').textContent }));
     await p.screenshot({ path: path.join(HERE, `old-webview-${blockMain ? 'blocked' : 'normal'}.png`) });
     // blocked server: its failures are expected; nothing else may fail
-    const errs = [...new Set([...st.errs, ...pageErrors])].filter(e => !(blockMain && /Failed to fetch|AJAXError|openfreemap/i.test(e)));
+    const errs = [...new Set([...st.errs, ...pageErrors])].filter(e => !(blockMain && /Failed to fetch|AJAXError|openfreemap|timed out/i.test(e)));
     if (st.loader) { console.error(`✕ [${name}] still on the loading screen`); bad = true; }
     if (st.map !== 'ready') { console.error(`✕ [${name}] map not ready:`, st.map); bad = true; }
     if (blockMain && /OpenFreeMap/.test(st.credit)) { console.error(`✕ [${name}] no backup map took over`); bad = true; }

@@ -32,6 +32,12 @@
         </activity>
         <receiver android:name=".UpdateReceiver" android:exported="false" />
         <!-- lets XANav see what BT Music / Spotify / any player is playing (user switches it on once) -->
+        <provider
+            android:name=".ReportProvider"
+            android:authorities="com.xacod.xanav.reports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".MediaListener"
             android:exported="true"

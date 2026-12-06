@@ -1032,9 +1032,23 @@ function addOverlays() {
 const nav = { mode: 'free', route: null, dest: null, traveled: 0, lastReroute: 0, sim: false, arrivedAt: 0 };
 let destMarker = null;
 
+// two free routing servers (same OSRM format); the second is used when the first fails or is too slow
+const ROUTERS = [['OSRM', 'https://router.project-osrm.org/route/v1/driving/'], ['OSM.de', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/']];
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
 async function fetchRoute(from, to) {
-  const url = `https://router.project-osrm.org/route/v1/driving/${from.join(',')};${to.join(',')}?overview=full&geometries=geojson&steps=true`;
-  const r = (await (await fetch(url)).json()).routes[0];
+  const tried = [];
+  for (const [name, base] of ROUTERS) {
+    try {
+      const res = await withTimeout(fetch(`${base}${from.join(',')};${to.join(',')}?overview=full&geometries=geojson&steps=true`), 15000, name);
+      if (!res.ok) throw new Error(`${name} answered ${res.status}` + (window.__xNet?.hosts?.[new URL(base).host]?.err ? ' (' + window.__xNet.hosts[new URL(base).host].err + ')' : ''));
+      const j = await withTimeout(res.json(), 10000, name);
+      if (!j.routes?.length) throw new Error(`${name}: ${j.code || 'no route'}${j.message ? ' – ' + j.message : ''}`);
+      return buildRoute(j.routes[0]);
+    } catch (e) { tried.push(e?.message || String(e)); }
+  }
+  throw new Error(tried.join(' · '));
+}
+function buildRoute(r) {
   const coords = r.geometry.coordinates, cum = [0];
   for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + dist(coords[i - 1], coords[i]));
   const total = cum[cum.length - 1], k = total / (r.distance || 1);
@@ -1046,7 +1060,12 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   const start = from ?? (gps.pos ?? car.pos);
   $('hint').textContent = 'Finding the route…'; $('hint').style.display = 'block';
   try { nav.route = await fetchRoute(start, to); }
-  catch { $('hint').textContent = 'Route failed — check internet'; return; }
+  catch (e) {
+    const why = e?.message || String(e);
+    $('hint').textContent = 'Route failed: ' + why; window.__xErr.push('route: ' + why);
+    try { window.XANavAndroid?.logLine?.('route failed: ' + why + ' from ' + start + ' to ' + to); } catch (x) {}
+    return;
+  }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
   nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0;
@@ -1891,10 +1910,20 @@ $('dgRec').onclick = () => {
 function dgMailTo() { try { return localStorage.getItem('xa.reportMail') || ''; } catch (e) { return ''; } }
 $('dgBody').addEventListener('change', e => { if (e.target.id === 'dgMail') try { localStorage.setItem('xa.reportMail', e.target.value.trim()); } catch (x) {} });
 $('dgShare').onclick = () => {
-  const A = window.XANavAndroid; if (!A?.diagShare) return; if (!dg.data) dgLoad();
-  const to = ($('dgMail')?.value || dgMailTo()).trim();
-  if (to) try { localStorage.setItem('xa.reportMail', to); } catch (e) {}
-  if (to && A.diagMail) A.diagMail(dgText(), to); else A.diagShare(dgText());
+  const A = window.XANavAndroid, btn = $('dgShare'); if (!A?.diagShare) return;
+  btn.textContent = 'Preparing…';
+  setTimeout(() => {                                     // let the button repaint first: building the report takes a moment
+    let r;
+    try {
+      if (!dg.data) dgLoad();
+      const to = ($('dgMail')?.value || dgMailTo()).trim();
+      if (to) try { localStorage.setItem('xa.reportMail', to); } catch (e) {}
+      r = (to && A.diagMail ? A.diagMail(dgText(), to) : A.diagShare(dgText())) || 'ok';
+    } catch (e) { r = 'failed: ' + (e?.message || e); }
+    btn.textContent = String(r).startsWith('ok') ? '✓ Sent to share' : '✕ Not sent';
+    note(String(r).replace(/^ok: /, ''), 8000);
+    setTimeout(() => { btn.textContent = 'Send report'; }, 5000);
+  }, 50);
 };
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
