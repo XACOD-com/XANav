@@ -157,6 +157,10 @@ class TileCache {
                 || host.equals("api.open-meteo.com") || host.equals("overpass-api.de"));
     }
 
+    // a service the app's own connection cannot reach is left to the WebView's own network for 10 minutes
+    private final Map<String, Long> direct = new java.util.concurrent.ConcurrentHashMap<>();
+    boolean isDirect(String host) { Long t = direct.get(host); return t != null && t > System.currentTimeMillis(); }
+
     WebResourceResponse api(String url) {
         String host = host(url);
         if (!online()) { miss(host, "no internet"); return status(503, "Offline", "text/plain", new byte[0]); }
@@ -173,10 +177,17 @@ class TileCache {
             String type = got[2] == null ? "application/json" : ((String) got[2]).split(";")[0].trim();
             if (code < 400) hit(host, true, body.length); else miss(host, "HTTP " + code);
             return status(code, code < 400 ? "OK" : "Error", type, body);
-        } catch (java.util.concurrent.TimeoutException e) { miss(host, "timeout");
-        } catch (java.util.concurrent.ExecutionException e) { miss(host, shortErr(e.getCause()));
-        } catch (Exception e) { miss(host, shortErr(e)); }
-        return status(502, "Bad Gateway", "text/plain", new byte[0]);
+        } catch (java.util.concurrent.TimeoutException e) { return failed(host, "timeout");
+        } catch (java.util.concurrent.ExecutionException e) { return failed(host, shortErr(e.getCause()) + ": " + e.getCause());
+        } catch (Exception e) { return failed(host, shortErr(e) + ": " + e); }
+    }
+
+    private WebResourceResponse failed(String host, String why) {
+        miss(host, why.length() > 80 ? why.substring(0, 80) : why);
+        direct.put(host, System.currentTimeMillis() + 10 * 60 * 1000);
+        MainActivity.logStatic("api " + host + " failed: " + why + " — next tries go through the WebView");
+        try { return status(502, "Bad Gateway", "text/plain", ("XANav: " + why).getBytes("UTF-8")); }
+        catch (Exception e) { return status(502, "Bad Gateway", "text/plain", new byte[0]); }
     }
 
     private static WebResourceResponse status(int code, String reason, String mime, byte[] body) {

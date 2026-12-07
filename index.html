@@ -1036,6 +1036,19 @@ function addOverlays() {
 const nav = { mode: 'free', route: null, dest: null, traveled: 0, lastReroute: 0, sim: false, arrivedAt: 0 };
 let destMarker = null;
 
+// In the app, search / routing / weather go through the app's own connection; if that fails (502 + reason),
+// the same request is sent again through the WebView's own network (the app steps aside for that server).
+if (window.XANavAndroid) {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (url, opts) => {
+    const r = await nativeFetch(url, opts);
+    if (r.status !== 502 || typeof url !== 'string' || !/komoot|osrm|openstreetmap\.de|open-meteo|overpass/.test(url)) return r;
+    let why = ''; try { why = (await r.text()).replace(/^XANav: /, ''); } catch (e) {}
+    try { window.XANavAndroid.logLine?.('retry through WebView: ' + url.split('?')[0] + ' (' + why + ')'); } catch (e) {}
+    try { return await nativeFetch(url, opts); }
+    catch (e) { throw new Error((why || 'app connection failed') + ' · WebView: ' + (e?.message || e)); }
+  };
+}
 // two free routing servers (same OSRM format); the second is used when the first fails or is too slow
 const ROUTERS = [['OSRM', 'https://router.project-osrm.org/route/v1/driving/'], ['OSM.de', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/']];
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
@@ -1044,7 +1057,7 @@ async function fetchRoute(from, to) {
   for (const [name, base] of ROUTERS) {
     try {
       const res = await withTimeout(fetch(`${base}${from.join(',')};${to.join(',')}?overview=full&geometries=geojson&steps=true`), 15000, name);
-      if (!res.ok) throw new Error(`${name} answered ${res.status}` + (window.__xNet?.hosts?.[new URL(base).host]?.err ? ' (' + window.__xNet.hosts[new URL(base).host].err + ')' : ''));
+      if (!res.ok) { let t = ''; try { t = (await res.text()).slice(0, 120); } catch (e) {} throw new Error(`${name} answered ${res.status}${t ? ' (' + t.replace(/^XANav: /, '') + ')' : ''}`); }
       const j = await withTimeout(res.json(), 10000, name);
       if (!j.routes?.length) throw new Error(`${name}: ${j.code || 'no route'}${j.message ? ' – ' + j.message : ''}`);
       return buildRoute(j.routes[0]);

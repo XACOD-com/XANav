@@ -109,7 +109,7 @@ public class MainActivity extends Activity {
                 String host = req.getUrl().getHost();
                 if (HOST.equals(host)) return asset(req.getUrl().getPath());
                 if (TileCache.handles(host)) return tiles.get(req.getUrl().toString());
-                if (TileCache.isApi(host) && "GET".equals(req.getMethod())) return tiles.api(req.getUrl().toString());
+                if (TileCache.isApi(host) && "GET".equals(req.getMethod()) && !tiles.isDirect(host)) return tiles.api(req.getUrl().toString());
                 return null;                                // search, routing, weather: straight to the internet
             }
             @Override public void onReceivedError(WebView v, android.webkit.WebResourceRequest r, android.webkit.WebResourceError e) {
