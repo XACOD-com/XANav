@@ -232,6 +232,7 @@
   @keyframes ld { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
   #ldDiag { display: none; position: absolute; left: 16px; top: 16px; max-width: 60%; font: 12px/1.45 system-ui, sans-serif; color: #555;
     background: #f4f2fb; border-radius: 10px; padding: 10px 12px; text-align: left; }
+  #ldList { visibility: hidden; } #loading.slow #ldList { visibility: visible; }   /* the list only when loading is slow or something failed */
   #ldBtns { margin-top: 8px; } #ldBtns button { font-size: 14px; padding: 8px 14px; margin-right: 8px; border: 0; border-radius: 8px; background: #4b1fd1; color: #fff; }
   #ldList { position: absolute; left: 50%; top: 50%; width: 780px; max-width: 96%; transform: translateX(-50%); font: 12px/1.35 system-ui, sans-serif;
     color: #6b6880; display: flex; flex-wrap: wrap; }
@@ -413,6 +414,7 @@
     var ICON = { ok: '✓', bad: '✕', wait: '•', info: '·' };
     window.ld = function (key, state, label, detail) {
       rows[key] = { state: state, label: label || (rows[key] && rows[key].label) || key, detail: detail || '' };
+      if (state === 'bad') { var L0 = document.getElementById('loading'); if (L0) L0.classList.add('slow'); }
       var box = document.getElementById('ldList'); if (!box) return;
       box.innerHTML = order.filter(function (k) { return rows[k]; }).map(function (k) {
         var r = rows[k];
@@ -463,6 +465,7 @@
   });
 </script>
 <script>
+  setTimeout(function () { var L = document.getElementById('loading'); if (L) L.classList.add('slow'); }, 8000);
   setTimeout(function () {
     var L = document.getElementById('loading'); if (!L || L.classList.contains('done')) return;
     var ua = navigator.userAgent, cv = (ua.match(/Chrome\/([\d.]+)/) || [])[1] || '?', an = (ua.match(/Android ([\d.]+)/) || [])[1] || '?';
@@ -563,6 +566,12 @@ function blackPaint(src) {
   return m;
 }
 function normalizeModel(obj) {            // -> length CAR_LENGTH_M, wheels on y=0, front facing -Z
+  if (OLD_GPU) obj.traverse(o => {         // WebGL 1: odd-sized textures with mipmaps draw as nothing -> plain filtering
+    for (const m of [].concat(o.material || [])) for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
+      const t = m[k]; if (!t) continue;
+      t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true;
+    }
+  });
   const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3());
   obj.scale.setScalar(CAR_LENGTH_M / Math.max(size.x, size.z));
   const b2 = new THREE.Box3().setFromObject(obj), c = b2.getCenter(new THREE.Vector3());
@@ -1044,7 +1053,6 @@ function addOverlays() {
               'icon-allow-overlap': true, 'icon-ignore-placement': true,
               'icon-size': ['interpolate', ['exponential', 2], ['zoom'], 15, 1.6 / 2 ** 6.3, 21.3, 1.6, 23, 1.6 * 2 ** 1.7] },
     paint: { 'icon-opacity': ['*', 0.95, ['get', 'o']] } }, before);
-  if (perf.level >= 3) { useFlatCar(); ready.car = true; return; }
   try { map.addLayer(carLayer); } catch (e) { carLayer.fail('3D car layer: ' + (e?.message || e)); }
 }
 
@@ -1460,9 +1468,10 @@ function perfStep(now) {
   if (document.hidden || !maybeReveal.done) return;
   if (perf.fps < (perf.level >= 2 ? 24 : 40)) perf.slow++; else perf.slow = 0;
   // very weak graphics (single-digit fps): skip straight to the lightest mode instead of waiting level by level
-  const jump = perf.fps < 12 && perf.level < 3 && perf.slow >= 1;
-  if (jump || (perf.slow >= 2 && perf.level < 3)) {
-    perf.level = jump ? 3 : perf.level + 1; perf.slow = 0;
+  // (the light-arrow level 3 is gone: on the MT6580 the map itself is the slow part, the car costs little)
+  const jump = perf.fps < 12 && perf.level < 2 && perf.slow >= 1;
+  if (jump || (perf.slow >= 2 && perf.level < 2)) {
+    perf.level = jump ? 2 : perf.level + 1; perf.slow = 0;
     applyLite();
     try { localStorage.setItem('xa.perf', String(perf.level)); } catch (e) {}
   }
@@ -1475,7 +1484,7 @@ function applyLite() {
     useFlatCar(); ready.car = true; window.ld?.('car', 'ok', 'Car', 'light arrow (fast mode)'); maybeReveal();
   }
 }
-try { perf.level = Math.min(3, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
+try { perf.level = Math.min(2, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
 let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
 let simSpeed = 0, last = performance.now(), lastLine = 0;
 function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); }
@@ -1685,7 +1694,7 @@ probe('route', 'Routing', 'https://router.project-osrm.org/route/v1/driving/51.3
 // loader stays until the map AND the car are ready, then fades into the app
 const ready = { map: false, car: false }, loaderStart = performance.now();
 function maybeReveal() {
-  if (!ready.map || !ready.car || maybeReveal.done) return;
+  if (!ready.map || maybeReveal.done) return;            // the car appears when its model is ready; never wait for it
   maybeReveal.done = true;
   if (window.__xErr?.length) setTimeout(() => note('⚠ ' + window.__xErr[0], 12000), 1500);   // keep problems visible for support photos
   try { window.XANavAndroid?.started?.(); } catch (e) {}
@@ -1996,7 +2005,7 @@ function dgRender() {
           `${!m.installed || (m.remote && m.remote !== m.version) ? '<br><button class="dgBtn" data-mapdl="1">Download Iran map</button>' : ''}</div>`; })() +
       `<div class="dgRow"><small>music display</small><br>${esc(window.XANavAndroid.diagMedia?.() || '?').replace(/\n/g, '<br>')}` +
       `<br><button class="dgOpen" data-music="1">Turn on music access</button></div>` +
-      `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps, 3 light car arrow)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
+      `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
       `<div class="dgRow"><small>problems seen</small><br>${esc((window.__xErr || []).join(' | ') || 'none')}</div>` +
       `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>USB devices</small><br>${esc((d.usb || []).join(', ') || '—')}</div>` +

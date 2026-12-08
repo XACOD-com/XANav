@@ -133,6 +133,7 @@ public class MainActivity extends Activity {
         android.content.IntentFilter mf = new android.content.IntentFilter();
         for (String a : META_ACTIONS) mf.addAction(a);
         try { registerReceiver(metaReceiver, mf); } catch (Exception ignored) { }
+        connectBluetoothMusic();
         setContentView(web);
         hideSystemBars();
         web.loadUrl(START_URL);
@@ -150,7 +151,8 @@ public class MainActivity extends Activity {
     }
 
     private void watchdog() {
-        if (appStarted || isFinishing()) return;
+        // the page shows its own 'Open anyway / Reload' panel; this dialog only for a page that never loaded at all
+        if (appStarted || pageReady || isFinishing()) return;
         StringBuilder b = new StringBuilder();
         b.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
          .append(webViewVersion()).append("\n").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n\n")
@@ -332,12 +334,18 @@ public class MainActivity extends Activity {
 
     // ---- music players that do not use the standard media session: their "song changed" broadcast or their notification
     private String fbTitle, fbArtist, fbSource, fbVia; private boolean fbPlaying; private long fbAt;
+    // Bluetooth music on head units (A2DP sink): the phone's song arrives as an AVRCP "track event"
+    static final String AVRCP_TRACK = "android.bluetooth.avrcp-controller.profile.action.TRACK_EVENT";
+    static final String AVRCP_STATE = "android.bluetooth.avrcp-controller.profile.action.PLAYER_SETTING";
     static final String[] META_ACTIONS = { "com.android.music.metachanged", "com.android.music.playstatechanged", "com.spotify.music.metadatachanged",
             "com.spotify.music.playbackstatechanged", "com.sec.android.app.music.metachanged", "com.miui.player.metachanged", "com.htc.music.metachanged",
             "com.andrew.apollo.metachanged", "com.maxmpz.audioplayer.TRACK_CHANGED", "com.android.bluetooth.a2dpsink.metachanged",
-            "com.syu.music.metachanged", "com.syu.bt.metachanged", "com.microntek.music.metachanged", "com.ts.music.metachanged" };
+            "com.syu.music.metachanged", "com.syu.bt.metachanged", "com.microntek.music.metachanged", "com.ts.music.metachanged",
+            AVRCP_TRACK, AVRCP_STATE };
+
     private final android.content.BroadcastReceiver metaReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
+            if (AVRCP_TRACK.equals(i.getAction())) { onAvrcp(i); return; }
             String t = str(i, "track", "title", "TRACK", "name");
             if (t == null) { if (i.hasExtra("playing")) { fbPlaying = i.getBooleanExtra("playing", fbPlaying); pushMedia(); } return; }
             fbTitle = t; fbArtist = str(i, "artist", "ARTIST"); fbPlaying = i.getBooleanExtra("playing", true);
@@ -346,6 +354,46 @@ public class MainActivity extends Activity {
             pushMedia();
         }
     };
+    private void onAvrcp(Intent i) {
+        try {
+            Object md = i.getParcelableExtra("android.bluetooth.avrcp-controller.profile.extra.METADATA");
+            Object pb = i.getParcelableExtra("android.bluetooth.avrcp-controller.profile.extra.PLAYBACK");
+            if (pb instanceof android.media.session.PlaybackState)
+                fbPlaying = ((android.media.session.PlaybackState) pb).getState() == android.media.session.PlaybackState.STATE_PLAYING;
+            if (md instanceof android.media.MediaMetadata) {
+                android.media.MediaMetadata m = (android.media.MediaMetadata) md;
+                String t = m.getString(android.media.MediaMetadata.METADATA_KEY_TITLE);
+                if (t != null && !t.isEmpty()) {
+                    fbTitle = t; fbArtist = m.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST);
+                    fbSource = "Bluetooth"; fbVia = "bluetooth avrcp"; fbAt = System.currentTimeMillis();
+                    log("music from Bluetooth: " + t);
+                }
+            }
+            pushMedia();
+        } catch (Exception e) { log("avrcp: " + e); }
+    }
+
+    // the head unit's Bluetooth music service (A2DP sink) has its own media session: connect to it directly
+    private android.media.browse.MediaBrowser btBrowser;
+    void connectBluetoothMusic() {
+        if (btBrowser != null) return;
+        try {
+            btBrowser = new android.media.browse.MediaBrowser(this,
+                    new android.content.ComponentName("com.android.bluetooth", "com.android.bluetooth.a2dpsink.mbs.A2dpMediaBrowserService"),
+                    new android.media.browse.MediaBrowser.ConnectionCallback() {
+                        @Override public void onConnected() {
+                            try {
+                                MediaController c = new MediaController(MainActivity.this, btBrowser.getSessionToken());
+                                log("bluetooth music session connected");
+                                if (current == null) { current = c; current.registerCallback(mediaCb, ui); pushMedia(); }
+                            } catch (Exception e) { log("bt music: " + e); }
+                        }
+                        @Override public void onConnectionFailed() { log("bluetooth music service: not available"); }
+                    }, null);
+            btBrowser.connect();
+        } catch (Exception e) { log("bt music: " + e); btBrowser = null; }
+    }
+
     private static String str(Intent i, String... keys) {
         for (String k : keys) { Object v = i.getExtras() == null ? null : i.getExtras().get(k); if (v != null && !String.valueOf(v).isEmpty()) return String.valueOf(v); }
         return null;
@@ -381,6 +429,9 @@ public class MainActivity extends Activity {
             if (removed) { if (fbVia != null && fbVia.endsWith(pkg)) { fbTitle = null; pushMedia(); } return; }
             CharSequence t = x.getCharSequence(android.app.Notification.EXTRA_TITLE), s2 = x.getCharSequence(android.app.Notification.EXTRA_TEXT);
             if (t == null || t.length() == 0) return;
+            // "Multimedia is running · Tap for more information…" is Android's notice for a running app, not a song
+            String tt = t.toString(), ss = s2 == null ? "" : s2.toString();
+            if ("android".equals(pkg) || tt.endsWith(" is running") || ss.startsWith("Tap for more information") || ss.contains("is using battery")) return;
             fbTitle = t.toString(); fbArtist = s2 == null ? null : s2.toString(); fbPlaying = true;
             fbSource = sourceName(pkg, null); fbVia = "notification " + pkg; fbAt = System.currentTimeMillis();
             pushMedia();
