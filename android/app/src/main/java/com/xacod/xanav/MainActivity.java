@@ -63,6 +63,10 @@ public class MainActivity extends Activity {
     private Updater updater;
     private MapDownloader mapDl;
     private LiveLink live;
+    private NativeMap nmap;                              // native map under the page (null: the page draws the map itself)
+    private android.widget.FrameLayout root;
+    private volatile float[] hitRects = new float[0];   // page UI areas (device px): touches there go to the page, others to the map
+    private Boolean touchToMap;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean pageReady = false, appStarted = false;
     private final java.util.ArrayDeque<String> recentLog = new java.util.ArrayDeque<>();
@@ -84,8 +88,17 @@ public class MainActivity extends Activity {
             @Override public void js(String code) { MainActivity.this.js(code); }
         });
 
+        root = new android.widget.FrameLayout(this);
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);              // same white as the launch screen: no flash
+        if (NativeMap.allowed(this)) {
+            try {
+                nmap = new NativeMap(this, root, tiles, this::js);
+                web.setBackgroundColor(Color.TRANSPARENT);    // the page's own white loader covers the map until it is ready
+                web.addJavascriptInterface(nmap.new Api(), "XANavMap");
+                log("native map on");
+            } catch (Throwable e) { log("native map could not start: " + e); nmap = null; NativeMap.setOff(this, true); }
+        }
         web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -134,7 +147,8 @@ public class MainActivity extends Activity {
         for (String a : META_ACTIONS) mf.addAction(a);
         try { registerReceiver(metaReceiver, mf); } catch (Exception ignored) { }
         connectBluetoothMusic();
-        setContentView(web);
+        root.addView(web, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
         hideSystemBars();
         web.loadUrl(START_URL);
         askLocationPermission();
@@ -546,10 +560,39 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void openMediaAccess() { ui.post(MainActivity.this::openMediaSettings); }
+        /** page UI rectangles in CSS px [x,y,w,h,…]: touches there stay with the page */
+        @JavascriptInterface public void hitRects(String json) {
+            try {
+                org.json.JSONArray a = new org.json.JSONArray(json); float d = getResources().getDisplayMetrics().density; float[] r = new float[a.length()];
+                for (int i = 0; i < r.length; i++) r[i] = (float) a.getDouble(i) * d;
+                hitRects = r;
+            } catch (Exception ignored) { }
+        }
+        @JavascriptInterface public String mapEngine() { return nmap != null ? "native" : "web"; }
+        @JavascriptInterface public void setMapEngine(String e) { NativeMap.setOff(MainActivity.this, !"native".equals(e)); ui.post(MainActivity.this::recreate); }
     }
+
+    // touches: on the page's buttons and panels -> page; on the open map -> native map (whole gesture goes to one side)
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (nmap == null) return super.dispatchTouchEvent(ev);
+        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            float x = ev.getX(), y = ev.getY(); float[] r = hitRects; boolean onUi = false;
+            for (int i = 0; i + 3 < r.length; i += 4) if (x >= r[i] && x <= r[i] + r[i + 2] && y >= r[i + 1] && y <= r[i + 1] + r[i + 3]) { onUi = true; break; }
+            touchToMap = !onUi;
+        }
+        boolean toMap = touchToMap != null && touchToMap;
+        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_UP || ev.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) touchToMap = null;
+        return toMap ? nmap.view.dispatchTouchEvent(ev) : super.dispatchTouchEvent(ev);
+    }
+
+    @Override protected void onStart() { super.onStart(); if (nmap != null) nmap.onStart(); }
+    @Override protected void onStop() { if (nmap != null) nmap.onStop(); super.onStop(); }
+    @Override protected void onPause() { if (nmap != null) nmap.onPause(); super.onPause(); }
+    @Override public void onLowMemory() { super.onLowMemory(); if (nmap != null) nmap.onLowMemory(); }
 
     @Override protected void onResume() {
         super.onResume();
+        if (nmap != null) nmap.onResume();
         hideSystemBars();
         if (pageReady) { startGps(); if (msm == null && mediaAccessGranted()) startMedia(); }
         if (appStarted) updater.check();      // coming back to the app: look for a new version again
@@ -562,6 +605,7 @@ public class MainActivity extends Activity {
         if (lm != null) { lm.removeUpdates(gpsListener); lm.removeUpdates(networkListener); }
         if (current != null) current.unregisterCallback(mediaCb);
         if (web != null) web.destroy();
+        if (nmap != null) nmap.onDestroy();
         super.onDestroy();
     }
 }

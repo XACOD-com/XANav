@@ -28,7 +28,7 @@ const SEED = path.join(ROOT, 'seed');
 let failed = false;
 
 // scenario: normal internet, then an internet line that blocks the main map server (backup must take over)
-async function run(name, blockMain) {
+async function run(name, blockMain, native = false) {
   const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
   if (blockMain) args.push('--proxy-pac-url=data:application/x-javascript-config;base64,' +
     Buffer.from('function FindProxyForURL(u,h){return /openfreemap|project-osrm|routing\\.openstreetmap/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
@@ -39,6 +39,7 @@ async function run(name, blockMain) {
     const p = await b.newPage(); await p.setViewport({ width: 1024, height: 600 });
     await p.setGeolocation({ latitude: 35.7575, longitude: 51.4106, accuracy: 10 });
     await p.evaluateOnNewDocument(fs.readFileSync(path.join(HERE, 'webview61.js'), 'utf8'));
+    if (native) await p.evaluateOnNewDocument(fs.readFileSync(path.join(HERE, 'native-sim.js'), 'utf8'));
     if (blockMain) {          // the app serves style / icons / fonts from its built-in copy, like on the head unit
       await p.setRequestInterception(true);
       p.on('request', r => {
@@ -50,7 +51,7 @@ async function run(name, blockMain) {
       });
     }
     const pageErrors = []; p.on('pageerror', e => pageErrors.push(e.message));
-    await p.goto(`${origin}/web/index.html?day`);
+    await p.goto(`${origin}/web/index.html?${process.env.XANAV_THEME || "day"}`);
     await p.waitForFunction(() => !document.getElementById('loading'), { timeout: 60000 }).catch(() => {});
     await new Promise(r => setTimeout(r, 3000));
     {
@@ -60,7 +61,13 @@ async function run(name, blockMain) {
     }
     const st = await p.evaluate(() => ({ errs: window.__xErr || [], map: window.__xMap, car: window.__xCar, loader: !!document.getElementById('loading'),
       credit: document.getElementById('creditMore').textContent }));
-    await p.screenshot({ path: path.join(HERE, `old-webview-${blockMain ? 'blocked' : 'normal'}.png`) });
+    await p.screenshot({ path: path.join(HERE, `old-webview-${native ? 'native' : blockMain ? 'blocked' : 'normal'}.png`) });
+    if (native) {                                             // the page must have handed the map to the "native" side
+      const nv = await p.evaluate(() => ({ html: document.documentElement.classList.contains('nativemap'), layers: window.__fakeNative?.getStyle()?.layers?.length || 0,
+        route: !!window.__fakeNative?.getSource('route-left'), car: getComputedStyle(document.getElementById('nmCar')).display !== 'none' && window.__xCar === 'ready' }));
+      if (!nv.html || nv.layers < 20 || !nv.route) { console.error(`✕ [${name}] native map did not get the style / route`, JSON.stringify(nv)); bad = true; }
+      if (!nv.car) { console.error(`✕ [${name}] 3D car not drawn over the native map`); bad = true; }
+    }
     // blocked server: its failures are expected; nothing else may fail
     const errs = [...new Set([...st.errs, ...pageErrors])].filter(e => !(blockMain && /Failed to fetch|AJAXError|openfreemap|timed out/i.test(e)));
     if (st.loader) { console.error(`✕ [${name}] still on the loading screen`); bad = true; }
@@ -73,5 +80,6 @@ async function run(name, blockMain) {
 }
 await run('WebView 61', false);
 await run('WebView 61 + main map server blocked', true);
+await run('WebView 61 + native map (simulated)', false, true);
 server.close();
 process.exit(failed ? 1 : 0);

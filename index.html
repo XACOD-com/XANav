@@ -75,6 +75,10 @@
   /* ---------- Right: map ---------- */
   #mapWrap { grid-row: 1; grid-column: 1; position: relative; overflow: hidden; }
   #map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+  #nmLayer { display: none; position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; }
+  .nativemap #nmLayer { display: block; }
+  #nmCar { position: absolute; left: 0; top: 0; }
+  html.nativemap, .nativemap body, .nativemap #app, .nativemap #mapWrap, .nativemap #map { background: transparent !important; }
 
   #turn { position: absolute; top: 2.4vh; left: 2.4vh; width: 62vh; max-width: 58%; background: var(--card);
     border-radius: 2.6vh; box-shadow: var(--shadow); padding: 2.2vh 2.6vh; display: none; gap: 2.4vh; align-items: center; }
@@ -289,6 +293,7 @@
 <div id="app">
   <section id="mapWrap">
     <div id="map"></div>
+    <div id="nmLayer"><canvas id="nmCar"></canvas></div>
     <div id="mapNote"></div>
     <div id="credit" title="Map credits"><b>XANav</b> by XACOD · © OpenStreetMap<span id="creditMore"> · OpenMapTiles · OpenFreeMap</span></div>
     <div id="speedCard">
@@ -875,9 +880,135 @@ document.body.classList.toggle('night', night);
 window.__xMap = 'creating';
 if (maplibregl.importScriptInWorkers) { try { maplibregl.importScriptInWorkers(new URL('polyfills.js', location.href).href); } catch (e) {} }
 // Persian / Arabic street names: shape and order right-to-left text correctly
-maplibregl.setRTLTextPlugin(new URL('vendor/mapbox-gl-rtl-text.min.js', location.href).href, false);
+if (!window.XANavMap) maplibregl.setRTLTextPlugin(new URL('vendor/mapbox-gl-rtl-text.min.js', location.href).href, false);   // native map shapes Persian itself
+// ================= Native map (Android): MapLibre Native draws the map under this page — far smoother on weak units.
+// The page keeps all logic; NativeMapProxy offers the few MapLibre GL JS calls the app uses and sends them to the app.
+const NATIVE = !!(window.XANavMap && window.XANavMap.available && !qs.has('webmap'));
+if (NATIVE) document.documentElement.classList.add('nativemap');
+class NativeMapProxy {
+  constructor(o) {
+    this.h = {}; this.style = null; this.ready = false; this.images = new Set(); this.cam = { center: o.center, zoom: o.zoom, pitch: o.pitch, bearing: 0 };
+    this.pushTimer = 0; this.N = window.XANavMap;
+    window.__nmEmit = (t, e) => this.native(t, e || {});
+    this.loadStyle(o.style);
+  }
+  on(t, f) { (this.h[t] = this.h[t] || []).push(f); return this; }
+  once(t, f) { const g = e => { this.off(t, g); f(e); }; return this.on(t, g); }
+  off(t, f) { this.h[t] = (this.h[t] || []).filter(x => x !== f); return this; }
+  fire(t, e = {}) { for (const f of (this.h[t] || []).slice()) { try { f(e); } catch (x) { window.__xShowErr?.('map ' + t + ': ' + (x?.message || x)); } } }
+  native(t, e) {
+    if (t === 'nstyle') { this.ready = true; return; }
+    if (t === 'dragstart') this.moved = true;
+    this.fire(t, e);
+  }
+  async loadStyle(url) {
+    try {
+      const st = await (await fetch(url)).json();
+      this.style = st; this.ready = false;
+      this.fire('styledata'); this.fire('style.load');           // the page tunes colours / widths and adds its layers to the JSON
+      this.push();
+    } catch (e) { window.__xShowErr?.('map style: ' + (e?.message || e)); setTimeout(() => this.loadStyle(url), 3000); }
+  }
+  push() {                                                      // whole style to the native map (start, day/night, new layers)
+    clearTimeout(this.pushTimer);
+    this.pushTimer = setTimeout(() => { this.ready = false; this.N.setStyle(JSON.stringify(this.style)); }, 0);
+  }
+  setStyle(url) { this.loadStyle(url); }
+  getStyle() { return this.style || { layers: [], sources: {} }; }
+  isStyleLoaded() { return !!this.style; }
+  getLayer(id) { return this.style?.layers.find(l => l.id === id); }
+  getSource(id) {
+    const src = this.style?.sources[id]; if (!src) return undefined;
+    return { setData: d => { src.data = d; if (this.ready) this.N.setData(id, JSON.stringify(d)); } };
+  }
+  addSource(id, spec) { this.style.sources[id] = spec; if (this.ready) this.push(); }
+  removeSource(id) { delete this.style.sources[id]; if (this.ready) this.push(); }
+  addLayer(l, before) {
+    if (l.type === 'custom') { carOverlay.start(); return; }       // the 3D car is drawn by carOverlay above the map
+    const L = this.style.layers, i = before ? L.findIndex(x => x.id === before) : -1;
+    if (i >= 0) L.splice(i, 0, l); else L.push(l);
+    if (this.ready) this.push();
+  }
+  removeLayer(id) { const L = this.style.layers, i = L.findIndex(x => x.id === id); if (i >= 0) L.splice(i, 1); if (this.ready) this.push(); }
+  setPaintProperty(id, k, v) { this.prop(id, 'paint', k, v); }
+  setLayoutProperty(id, k, v) { this.prop(id, 'layout', k, v); }
+  prop(id, kind, k, v) {
+    const l = this.getLayer(id); if (!l) return;
+    (l[kind] = l[kind] || {})[k] = v;
+    if (this.ready) this.N.setProp(id, kind, k, JSON.stringify(v));
+  }
+  hasImage(n) { return this.images.has(n); }
+  addImage(n, img, o = {}) {
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    c.getContext('2d').putImageData(img instanceof ImageData ? img : new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+    this.images.add(n); this.N.addImage(n, c.toDataURL('image/png').split(',')[1], o.pixelRatio || 1);
+  }
+  jumpTo(o) {
+    const c = this.cam; if (o.center) c.center = o.center; if (o.zoom != null) c.zoom = o.zoom; if (o.bearing != null) c.bearing = o.bearing; if (o.pitch != null) c.pitch = o.pitch;
+    this.N.jumpTo(c.center[0], c.center[1], c.zoom, c.bearing, c.pitch); this.moved = false;
+  }
+  liveCam() { if (this.moved) { try { const j = JSON.parse(this.N.camera()); if (j.zoom != null) { this.cam = { center: [j.lng, j.lat], zoom: j.zoom, bearing: j.bearing, pitch: j.pitch }; } } catch (e) {} } return this.cam; }
+  getZoom() { return this.liveCam().zoom; }
+  getPitch() { return this.liveCam().pitch; }
+  getBearing() { return this.liveCam().bearing; }
+  getCenter() { const c = this.liveCam().center; return { lng: c[0], lat: c[1] }; }
+  setPadding(p) {                                               // the native map fills the whole screen, the page's map area does not
+    const w = $('mapWrap'), extraR = Math.max(0, innerWidth - w.clientWidth), extraB = Math.max(0, innerHeight - w.clientHeight);
+    this.N.setPadding(p.left || 0, p.top || 0, (p.right || 0) + extraR, (p.bottom || 0) + extraB);
+  }
+  triggerRepaint() {}
+  getCanvas() { return $('map'); }
+  getContainer() { return $('map'); }
+  project(ll) { const a = Array.isArray(ll) ? ll : [ll.lng, ll.lat]; const r = JSON.parse(this.N.project(JSON.stringify([a])))[0] || [0, 0]; return { x: r[0], y: r[1] }; }
+  projectMany(list) { return JSON.parse(this.N.project(JSON.stringify(list))); }
+  queryRenderedFeatures(box) { const [[x1, y1], [x2, y2]] = box; return JSON.parse(this.N.queryRendered(x1, y1, x2, y2)); }
+  querySourceFeatures(src, o) {
+    const c = car.pos, d = 0.006;
+    return JSON.parse(this.N.querySource(src, o.sourceLayer, c[0] - d, c[1] - d, c[0] + d, c[1] + d));
+  }
+}
+// DOM markers on the native map, placed every frame
+class NativeMarker {
+  constructor(o = {}) { this.el = o.element || document.createElement('div'); this.anchor = o.anchor || 'center'; this.ll = [0, 0]; this.rot = 0;
+    this.el.style.position = 'absolute'; this.el.style.left = '0'; this.el.style.top = '0'; }
+  setLngLat(ll) { this.ll = Array.isArray(ll) ? ll : [ll.lng, ll.lat]; return this; }
+  setRotation(r) { this.rot = r; return this; }
+  addTo() { $('nmLayer').appendChild(this.el); NativeMarker.all.add(this); return this; }
+  remove() { this.el.remove(); NativeMarker.all.delete(this); return this; }
+}
+NativeMarker.all = new Set();
+const MarkerCls = NATIVE ? NativeMarker : maplibregl.Marker;
+// once per frame: one projection call for the car and all markers
+function nativeFrame() {
+  if (!NATIVE || !map.ready) return;
+  const ms = [...NativeMarker.all], pts = map.projectMany([car.pos, ...ms.map(m => m.ll)]);
+  if (!pts.length) return;
+  carOverlay.draw(pts[0]);
+  ms.forEach((m, i) => {
+    const p = pts[i + 1]; if (!p) return;
+    const w = m.el.offsetWidth, h = m.el.offsetHeight, ay = m.anchor === 'bottom' ? h : h / 2;
+    m.el.style.transform = `translate(${(p[0] - w / 2).toFixed(1)}px,${(p[1] - ay).toFixed(1)}px)` + (m.rot ? ` rotate(${m.rot - map.cam.bearing}deg)` : '');
+  });
+}
+// page areas with buttons / panels: touches there stay with the page, all others go to the native map
+function pushHitRects() {
+  if (!NATIVE) return;
+  const els = [...document.querySelectorAll('#mapWrap > *, #app > *, #diag, #loading, body > div')]
+    .filter(e => e.id !== 'map' && e.id !== 'mapWrap' && e.id !== 'nmLayer' && e.id !== 'app');
+  const r = [];
+  for (const e of els) {
+    if (!e.offsetWidth && !e.offsetHeight) continue;
+    const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none' || +cs.opacity === 0) continue;
+    const b = e.getBoundingClientRect(); if (b.width < 2 || b.height < 2) continue;
+    r.push(Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height));
+  }
+  const j = JSON.stringify(r); if (j !== pushHitRects.last) { pushHitRects.last = j; window.XANavAndroid?.hitRects?.(j); }
+}
+if (NATIVE) { setInterval(pushHitRects, 300); document.addEventListener('click', () => setTimeout(pushHitRects, 50), true); }
+// safety: a native map that has not drawn within 25 s goes back to the web map (the app restarts once with it)
+if (NATIVE) setTimeout(() => { if (!ready.map) { try { window.XANavAndroid.logLine?.('native map did not load in 25 s — switching to the web map'); } catch (e) {} window.XANavAndroid?.setMapEngine?.('web'); } }, 25000);
 const OLD_GPU = (() => { try { return !document.createElement('canvas').getContext('webgl2'); } catch (e) { return true; } })();
-map = new maplibregl.Map({
+map = NATIVE ? new NativeMapProxy({ style: STYLE_URL, center: FALLBACK, zoom: ZOOM_3D, pitch: 60 }) : new maplibregl.Map({
   container: 'map', style: STYLE_URL, antialias: !OLD_GPU, maxZoom: 23, pixelRatio: OLD_GPU ? 1 : window.devicePixelRatio,
   center: FALLBACK, zoom: ZOOM_3D, pitch: 60, maxPitch: 70, attributionControl: false,
 });
@@ -932,6 +1063,44 @@ const carLayer = {
 };
 
 
+// the 3D car above the native map: its own small three.js canvas, placed on the car's spot every frame
+const carOverlay = {
+  started: false, renderer: null,
+  start() {
+    if (this.started) return; this.started = true;
+    try {
+      const cv = $('nmCar'), W = this.W = 480, H = this.H = 640; cv.width = W; cv.height = H; cv.style.width = W + 'px'; cv.style.height = H + 'px';   // tall: room for the headlight beam ahead
+      this.renderer = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: !OLD_GPU, premultipliedAlpha: true });
+      this.renderer.setPixelRatio(1); this.renderer.setClearColor(0x000000, 0);
+      this.scene = new THREE.Scene();
+      this.scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(30, 80, 40); this.scene.add(sun);
+      this.scene.add(shadowPlane(0.35));
+      if (!OLD_GPU) this.scene.environment = new THREE.PMREMGenerator(this.renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+      this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
+      this.group = new THREE.Group(); this.scene.add(this.group);
+      loadCarModel().then(async model => {
+        if (model) { const c = addLights(await addPlates(addWheels(normalizeModel(model)))); wheelSets.push(c.userData.wheels); this.group.add(c); }
+        window.__xCar = model ? 'ready' : 'model failed';
+        window.ld?.('car', model ? 'ok' : 'bad', '3D car', model ? 'ready' : 'could not load the model');
+        if (!model) { $('nmCar').style.display = 'none'; useFlatCar(); }
+        ready.car = true; maybeReveal();
+      }).catch(e => { window.__xShowErr?.('3D car: ' + (e?.message || e)); $('nmCar').style.display = 'none'; useFlatCar(); });
+    } catch (e) { window.__xShowErr?.('3D car could not start: ' + (e?.message || e)); useFlatCar(); }
+  },
+  draw(pt) {
+    if (!this.renderer || !pt) return;
+    const W = this.W, H = this.H, AY = 0.7, cam = map.cam, p = (cam.pitch || 0) * Math.PI / 180;   // car's spot 70 % down the canvas
+    $('nmCar').style.transform = `translate(${(pt[0] - W / 2).toFixed(1)}px,${(pt[1] - H * AY).toFixed(1)}px)`;
+    const k = 2 * PPM(cam.zoom);                                  // CSS px per metre (512-px tiles: 2× PPM)
+    const c = this.camera; c.left = -W / 2 / k; c.right = W / 2 / k; c.top = H * AY / k; c.bottom = -H * (1 - AY) / k; c.updateProjectionMatrix();
+    c.position.set(0, 100 * Math.cos(p), 100 * Math.sin(p)); c.up.set(0, Math.sin(p), -Math.cos(p)); c.lookAt(0, 0, 0);
+    this.group.scale.setScalar(CAR_VISUAL_SCALE);
+    this.group.rotation.y = -(car.bearing - (cam.bearing || 0)) * Math.PI / 180;
+    this.renderer.render(this.scene, c);
+  },
+};
+
 // flat car arrow: used when this unit's graphics cannot draw the 3D car
 let flatCar = null;
 function useFlatCar() {
@@ -939,7 +1108,7 @@ function useFlatCar() {
   const el = document.createElement('div');
   el.innerHTML = '<svg width="54" height="54" viewBox="0 0 54 54"><circle cx="27" cy="27" r="25" fill="#fff" opacity=".9"/>' +
     '<path d="M27 6 L42 44 L27 35 L12 44 Z" fill="#1f4fb8" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>';
-  flatCar = new maplibregl.Marker({ element: el, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(car.pos).addTo(map);
+  flatCar = new MarkerCls({ element: el, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(car.pos).addTo(map);
 }
 
 // ================= Map style: real road widths + Tesla-like night colours =================
@@ -1116,7 +1285,7 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0;
   destMarker?.remove();
   const el = document.createElement('div'); el.className = 'dest-pin';
-  destMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map);
+  destMarker = new MarkerCls({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map);
   map.getSource('route-all')?.setData(lineFC(nav.route.coords));
   map.getSource('route-left')?.setData(lineFC(nav.route.coords));
   if (!sim && gps.pos) { const sn = snapToRoute(gps.pos); gps.snapped = sn.off < 35 ? sn.point : null; }
@@ -1535,6 +1704,7 @@ function tick(now) {
   camZoom += (zMax - camZoom) * k2;
   if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
   else map.triggerRepaint();
+  nativeFrame();
 
   setSpeed(speedKmh);
   if (nav.mode === 'nav') updateNavUI(now);
@@ -1998,6 +2168,9 @@ function dgRender() {
   if (dg.tab === 'over') {
     const dev = d.device || {};
     body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
+      (() => { const e = window.XANavAndroid.mapEngine?.() || 'web';
+        return `<div class="dgRow"><small>map engine</small><br>${e === 'native' ? 'native (smooth, like Neshan)' : 'web (older, slower on this unit)'}` +
+          `<br><button class="dgBtn" data-engine="${e === 'native' ? 'web' : 'native'}">Switch to ${e === 'native' ? 'web' : 'native'} map</button></div>`; })() +
       (() => { let m = {}; try { m = JSON.parse(window.XANavAndroid.mapStatus?.() || '{}'); } catch (e) {}
         return `<div class="dgRow"><small>offline Iran map</small><br>${m.installed ? 'installed' + (m.version ? ' · ' + esc(m.version) : '') : 'not downloaded yet'}` +
           `${m.remote && m.remote !== m.version ? ' · newest on server: ' + esc(m.remote) + (m.size ? ' (' + Math.round(m.size / 1048576) + ' MB)' : '') : ''}` +
@@ -2120,6 +2293,7 @@ $('dgShare').onclick = () => {
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.music) { window.XANavAndroid.openMediaAccess?.(); return; }
+  if (b.dataset.engine) { b.textContent = 'Restarting…'; window.XANavAndroid.setMapEngine?.(b.dataset.engine); return; }
   if (b.dataset.mapdl) { $('diag').classList.remove('open'); mapDl.busy = true; mapText('Starting map download…'); $('mapBtn').textContent = 'Pause'; window.XANavAndroid.mapDownload?.(); b.textContent = '✓ Downloading — see the bar on the map'; return; }
   if (b.dataset.vol) { window.XANavAndroid.diagSetVolume?.(Number(b.dataset.vol), Number(b.dataset.to)); dgRender(); return; }
   const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
