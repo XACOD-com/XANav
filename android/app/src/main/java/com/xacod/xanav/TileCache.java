@@ -156,20 +156,24 @@ class TileCache {
     }
     private void relayHit(byte[][] got) { hit(RELAY_STAT, true, got == null ? 0 : got[0].length); }
 
+    private WebResourceResponse offlineTile(String url, String host) {
+        if (iran == null) return null;
+        Matcher m = VECTOR_TILE.matcher(url);
+        if (!m.find()) return null;
+        try {
+            byte[] t = iran.tile(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+            if (t != null) { hit(host, false, 0); return response(t, "application/x-protobuf", url); }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
     WebResourceResponse get(String url) {
         String host = host(url);
         boolean immutable = url.matches(".*\\.(pbf|mvt|png|webp|jpg)(\\?.*)?$") || url.contains("/fonts/") || url.contains("/sprites/");
         boolean style = url.contains("/styles/");
-        // 1) Iran vector tiles straight from the offline map file
-        if (iran != null) {
-            Matcher m = VECTOR_TILE.matcher(url);
-            if (m.find()) {
-                try {
-                    byte[] t = iran.tile(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
-                    if (t != null) { hit(host, false, 0); return response(t, "application/x-protobuf", url); }
-                } catch (Exception ignored) { }
-            }
-        }
+        // the online map's own tiles come first (the owner prefers its look); the offline Iran file is the fallback
+        // when there is no internet, the server is blocked / failing, or a tile does not arrive in time
+        if (!online() || blocked(host)) { WebResourceResponse o = offlineTile(url, host); if (o != null) return o; }
         File f = new File(dir, hash(url));
         File meta = new File(dir, hash(url) + ".t");
         // 2) saved copy first for tiles, fonts, icons and the style itself (style is refreshed in the background)
@@ -182,7 +186,7 @@ class TileCache {
         }
         // 3) internet, with a hard deadline (covers slow DNS and filtered connections that just hang)
         try {
-            byte[][] got = pool.submit(() -> downloadAny(url, immutable)).get(immutable ? 12 : 9, java.util.concurrent.TimeUnit.SECONDS);
+            byte[][] got = pool.submit(() -> downloadAny(url, immutable)).get(iran != null && VECTOR_TILE.matcher(url).find() ? 5 : immutable ? 12 : 9, java.util.concurrent.TimeUnit.SECONDS);   // offline file waiting: do not wait long
             if (got != null) {
                 String type = new String(got[1], "UTF-8");
                 write(f, got[0]); write(meta, got[1]);
@@ -195,6 +199,7 @@ class TileCache {
         } catch (java.util.concurrent.ExecutionException e) { miss(host, shortErr(e.getCause()));
         } catch (Exception e) { miss(host, shortErr(e)); }
         if (f.exists()) return serve(f, meta);
+        { WebResourceResponse o = offlineTile(url, host); if (o != null) return o; }
         WebResourceResponse s = seed(url);
         return s != null ? s : empty(404);
     }
