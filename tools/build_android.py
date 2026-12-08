@@ -59,16 +59,17 @@ def copy_assets(html):
 
 
 def copy_offline_map():
-    """Full offline map of Iran (built by tools/build_iran_map.sh) goes into the APK when present."""
+    """The offline Iran map is downloaded by the app from xacube.ir/xanav/map (tools/publish_iran_map.sh), not packed
+    into the APK (it is hundreds of MB). XANAV_BUNDLE_MAP=1 packs it in anyway, for a unit with no internet at all."""
     src = os.path.join(ROOT, 'offline-build', 'iran.pmtiles')
     dst = os.path.join(ANDROID, 'app', 'src', 'main', 'assets', 'iran.pmtiles')
-    if os.path.exists(src):
+    if os.path.exists(src) and os.environ.get('XANAV_BUNDLE_MAP') == '1':
         if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
             shutil.copy(src, dst)
         print(f'offline Iran map included: {os.path.getsize(dst) / 1e6:.0f} MB')
     else:
         if os.path.exists(dst): os.remove(dst)
-        print('no offline Iran map yet (run tools/build_iran_map.sh) — building without it')
+        print('offline Iran map not packed in the APK (the app downloads it from xacube.ir)')
 
 
 def gradle(task='assembleRelease'):

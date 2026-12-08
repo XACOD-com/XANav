@@ -173,6 +173,16 @@
   #update.busy { padding-bottom: 2vh; }
   #updBtn { background: #fff; color: #4b1fd1; padding: 1.2vh 2.6vh; }
   #updLater { background: transparent; color: #fff; padding: 1vh 1.4vh; opacity: .8; }
+  #mapdl { position: absolute; left: 50%; bottom: 12vh; transform: translateX(-50%); z-index: 6; display: none; align-items: center;
+    background: #0f766e; color: #fff; border-radius: 3vh; padding: 1vh 1vh 1vh 2.6vh; box-shadow: var(--shadow); font-size: 2.5vh; white-space: nowrap; }
+  #mapdl > * + * { margin-left: 1.6vh; }
+  #mapdl button { border: 0; border-radius: 2.2vh; font-size: 2.4vh; font-weight: 700; cursor: pointer; }
+  #mapBtn { background: #fff; color: #0f766e; padding: 1.2vh 2.6vh; }
+  #mapLater { background: transparent; color: #fff; padding: 1vh 1.4vh; opacity: .8; }
+  #mapBar { display: none; position: absolute; left: 2.6vh; right: 2.6vh; bottom: 0.7vh; height: 0.6vh; margin: 0 !important;
+    border-radius: 0.3vh; background: rgba(255,255,255,.25); overflow: hidden; }
+  #mapBar b { display: block; height: 100%; width: 0; background: #fff; border-radius: 0.3vh; transition: width .3s linear; }
+  #mapdl.busy { padding-bottom: 2vh; }
   #hint { cursor: pointer; }
   #hint { position: absolute; top: 17vh; left: 50%; transform: translateX(-50%); background: var(--card);
     border-radius: 5vh; padding: 1.6vh 3.2vh; font-size: 2.8vh; box-shadow: var(--shadow); white-space: nowrap; }
@@ -314,6 +324,7 @@
     </div>
     <div id="limit" title="Speed limit"><span id="limitVal">–</span></div>
     <div id="update"><i id="updBar"><b></b></i><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
+    <div id="mapdl"><i id="mapBar"><b></b></i><span id="mapText">Offline Iran map</span><button id="mapBtn">Download</button><button id="mapLater" title="Later">✕</button></div>
     <div id="hint">🔍  Where to? — search or tap the map</div>
     <div id="searchPanel">
       <div id="searchBar">
@@ -397,7 +408,7 @@
 <script>
   // live "what is loading" list on the loader, so you can see if the internet / map servers answer
   (function () {
-    var rows = {}, order = ['net', 'style', 'tiles', 'backup', 'car', 'gps', 'search', 'route', 'device', 'err'];
+    var rows = {}, order = ['net', 'style', 'tiles', 'relay', 'backup', 'car', 'gps', 'search', 'route', 'device', 'err'];
     var ICON = { ok: '✓', bad: '✕', wait: '•', info: '·' };
     window.ld = function (key, state, label, detail) {
       rows[key] = { state: state, label: label || (rows[key] && rows[key].label) || key, detail: detail || '' };
@@ -429,6 +440,9 @@
         ld('tiles', good ? 'ok' : ofm.fail ? 'bad' : 'wait', 'Map',
            'OpenFreeMap: ' + (ofm.blocked && !ofm.net ? 'server not answering · ' : '') + mapHostLine(ofm));
       }
+      var rl = hosts['xacube.ir relay'];
+      if (rl) ld('relay', rl.net ? 'ok' : 'bad', 'Relay', rl.net ? 'blocked servers reached through xacube.ir · ' + rl.net + ' files · ' + kb(rl.kb)
+                                                       : 'xacube.ir relay not answering' + (rl.err ? ' (' + rl.err + ')' : ''));
       if (window.onNetStats) try { window.onNetStats(st); } catch (e) {}
     };
     ld('net', navigator.onLine ? 'wait' : 'bad', 'Internet', navigator.onLine ? 'checking…' : 'offline');
@@ -1905,6 +1919,38 @@ window.updateProgress = (pct, done, total, speed) => {
 $('updBtn').onclick = () => { updateStatus('Starting download…'); $('updBtn').style.display = 'none'; window.XANavAndroid?.installUpdate?.(); };
 $('updLater').onclick = () => { $('update').style.display = 'none'; };
 
+// ================= Offline Iran map (downloaded once from xacube.ir; then the map needs no internet) =================
+const mapDl = { info: null, busy: false };
+const mapText = t => { $('mapText').textContent = t; $('mapdl').style.display = 'flex'; };
+window.mapInfo = (i) => {
+  mapDl.info = i;
+  if (!i.remote || i.busy) return;                                      // server not reachable right now: ask later
+  const newer = i.installed && i.version && i.version !== '?' && i.version !== i.remote;
+  if (i.installed && !newer) return;
+  try { if (localStorage.getItem('xa.mapLater') === i.remote && !i.done) return; } catch (e) {}
+  const size = i.size ? ` (${Math.round(i.size / 1048576)} MB${i.done ? ', ' + Math.round(i.done * 100 / i.size) + '% done' : ''})` : '';
+  mapText(newer ? `🗺  Newer Iran map${size}` : `🗺  Map of all Iran, works without internet${size}`);
+  $('mapBtn').textContent = i.done ? 'Continue' : 'Download'; $('mapBtn').style.display = '';
+};
+window.mapProgress = (pct, done, total, speed) => {
+  const sp = speed >= 1048576 ? mb(speed) + ' MB/s' : Math.round(speed / 1024) + ' KB/s';
+  mapText(`Iran map ${pct >= 0 ? pct + '% · ' : ''}${mb(done)} / ${mb(total)} MB · ${sp}`);
+  $('mapdl').classList.add('busy'); $('mapBar').style.display = 'block'; $('mapBar').firstChild.style.width = (pct >= 0 ? pct : 30) + '%';
+  $('mapBtn').textContent = 'Pause'; $('mapBtn').style.display = '';
+};
+window.mapDone = (ok, msg) => {
+  mapDl.busy = false; $('mapdl').classList.remove('busy'); $('mapBar').style.display = 'none';
+  mapText((ok ? '✓ ' : '') + msg);
+  if (ok) { $('mapBtn').style.display = 'none'; setTimeout(() => { $('mapdl').style.display = 'none'; location.reload(); }, 2500); }
+  else { $('mapBtn').textContent = 'Continue'; $('mapBtn').style.display = ''; }
+};
+$('mapBtn').onclick = () => {
+  const A = window.XANavAndroid; if (!A?.mapDownload) return;
+  if (mapDl.busy) { A.mapCancel(); return; }
+  mapDl.busy = true; mapText('Starting map download…'); $('mapBtn').textContent = 'Pause'; A.mapDownload();
+};
+$('mapLater').onclick = () => { $('mapdl').style.display = 'none'; try { localStorage.setItem('xa.mapLater', mapDl.info?.remote || ''); } catch (e) {} };
+
 // ================= Controls =================
 map.on('click', e => {
   const pos = [e.lngLat.lng, e.lngLat.lat];
@@ -1942,6 +1988,11 @@ function dgRender() {
   if (dg.tab === 'over') {
     const dev = d.device || {};
     body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
+      (() => { let m = {}; try { m = JSON.parse(window.XANavAndroid.mapStatus?.() || '{}'); } catch (e) {}
+        return `<div class="dgRow"><small>offline Iran map</small><br>${m.installed ? 'installed' + (m.version ? ' · ' + esc(m.version) : '') : 'not downloaded yet'}` +
+          `${m.remote && m.remote !== m.version ? ' · newest on server: ' + esc(m.remote) + (m.size ? ' (' + Math.round(m.size / 1048576) + ' MB)' : '') : ''}` +
+          ` · free space ${Math.round((m.free || 0) / 1048576)} MB` +
+          `${!m.installed || (m.remote && m.remote !== m.version) ? '<br><button class="dgBtn" data-mapdl="1">Download Iran map</button>' : ''}</div>`; })() +
       `<div class="dgRow"><small>music display</small><br>${esc(window.XANavAndroid.diagMedia?.() || '?').replace(/\n/g, '<br>')}` +
       `<br><button class="dgOpen" data-music="1">Turn on music access</button></div>` +
       `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps, 3 light car arrow)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
@@ -2045,6 +2096,7 @@ $('dgShare').onclick = () => {
 $('dgBody').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.music) { window.XANavAndroid.openMediaAccess?.(); return; }
+  if (b.dataset.mapdl) { $('diag').classList.remove('open'); mapDl.busy = true; mapText('Starting map download…'); $('mapBtn').textContent = 'Pause'; window.XANavAndroid.mapDownload?.(); b.textContent = '✓ Downloading — see the bar on the map'; return; }
   if (b.dataset.vol) { window.XANavAndroid.diagSetVolume?.(Number(b.dataset.vol), Number(b.dataset.to)); dgRender(); return; }
   const r = b.dataset.set ? window.XANavAndroid.diagSettings(b.dataset.set) : b.dataset.pkg ? window.XANavAndroid.diagOpen(b.dataset.pkg, b.dataset.cls) : 'ok';
   if (r !== 'ok') { b.textContent = '✕ ' + r; b.style.background = '#dc2626'; }

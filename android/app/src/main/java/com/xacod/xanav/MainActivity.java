@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private TileCache tiles;
     private Diag diag;
     private Updater updater;
+    private MapDownloader mapDl;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean pageReady = false, appStarted = false;
     private final java.util.ArrayDeque<String> recentLog = new java.util.ArrayDeque<>();
@@ -75,6 +76,7 @@ public class MainActivity extends Activity {
         Tls.init(this);                                     // trust Let's Encrypt on older units (search, routing, weather)
         tiles = new TileCache(this);
         updater = new Updater(this, this::js);
+        mapDl = new MapDownloader(this, tiles, this::js);
         diag = new Diag(this, this::js);
 
         web = new WebView(this);
@@ -454,8 +456,11 @@ public class MainActivity extends Activity {
 
     class Bridge {
         @JavascriptInterface public boolean isApp() { return true; }
-        @JavascriptInterface public void started() { appStarted = true; log("app started"); ui.postDelayed(updater::check, 5000); }
+        @JavascriptInterface public void started() { appStarted = true; log("app started"); ui.postDelayed(updater::check, 5000); ui.postDelayed(mapDl::check, 7000); }
         @JavascriptInterface public void installUpdate() { updater.install(); }
+        @JavascriptInterface public String mapStatus() { return mapDl.status(); }
+        @JavascriptInterface public void mapDownload() { mapDl.start(); }
+        @JavascriptInterface public void mapCancel() { mapDl.cancel(); }
         // ---- Car info screen
         @JavascriptInterface public String diagReport() { return diag.report(); }
         @JavascriptInterface public void diagRecord(boolean on) { diag.record(on); }

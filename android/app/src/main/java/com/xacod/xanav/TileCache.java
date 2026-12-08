@@ -57,6 +57,8 @@ class TileCache {
     }
 
     boolean hasOfflineIran() { return iran != null; }
+    /** after MapDownloader finished a new iran.pmtiles: start using it right away */
+    void reloadIran(Context c) { PmTiles n = openIranMap(c); if (n != null) iran = n; }
 
     private boolean online() {
         try { NetworkInfo i = net.getActiveNetworkInfo(); return i != null && i.isConnected(); } catch (Exception e) { return true; }
@@ -107,6 +109,53 @@ class TileCache {
 
     private static String host(String url) { try { return new URL(url).getHost(); } catch (Exception e) { return "?"; } }
 
+    // ---------------------------------------------------------------- relay on the owner's server (xacube.ir/xanav/...)
+    // for internet lines that block a server: the same request goes through xacube.ir, which passes it on unchanged
+    static final String RELAY = "https://xacube.ir/xanav/";
+    static final String RELAY_STAT = "xacube.ir relay";
+    private static String relayKey(String host) {
+        switch (host) {
+            case "tiles.openfreemap.org": return "ofm";
+            case "router.project-osrm.org": return "osrm";
+            case "routing.openstreetmap.de": return "osmde";
+            case "valhalla1.openstreetmap.de": return "valhalla";
+            case "photon.komoot.io": return "photon";
+            case "api.open-meteo.com": return "meteo";
+            case "overpass-api.de": return "overpass";
+            default: return null;
+        }
+    }
+    static String relayUrl(String url) {
+        try {
+            URL u = new URL(url); String k = relayKey(u.getHost()); if (k == null) return null;
+            String path = u.getFile(); if (path.startsWith("/")) path = path.substring(1);
+            return RELAY + k + "/" + path;
+        } catch (Exception e) { return null; }
+    }
+    // a server that failed directly goes through the relay first for the next 30 minutes
+    private final Map<String, Long> viaRelay = new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean preferRelay(String host) { Long t = viaRelay.get(host); return t != null && t > System.currentTimeMillis(); }
+    private void useRelay(String host, String why) {
+        if (!preferRelay(host)) MainActivity.logStatic(host + " unreachable (" + why + ") — using the xacube.ir relay");
+        viaRelay.put(host, System.currentTimeMillis() + 30 * 60 * 1000);
+    }
+    /** direct first (or relay first when the direct way failed recently); the other way on failure. */
+    private byte[][] downloadAny(String url, boolean immutable) throws Exception {
+        String host = host(url), r = relayUrl(url);
+        if (r != null && preferRelay(host)) {
+            try { byte[][] got = download(r, immutable); relayHit(got); return got; }
+            catch (Exception e) { synchronized (this) { stat(RELAY_STAT).fail++; stat(RELAY_STAT).err = shortErr(e); version++; } }
+            return download(url, immutable);
+        }
+        try { return download(url, immutable); }
+        catch (Exception e) {
+            if (r == null) throw e;
+            useRelay(host, shortErr(e));
+            byte[][] got = download(r, immutable); relayHit(got); return got;
+        }
+    }
+    private void relayHit(byte[][] got) { hit(RELAY_STAT, true, got == null ? 0 : got[0].length); }
+
     WebResourceResponse get(String url) {
         String host = host(url);
         boolean immutable = url.matches(".*\\.(pbf|mvt|png|webp|jpg)(\\?.*)?$") || url.contains("/fonts/") || url.contains("/sprites/");
@@ -126,14 +175,14 @@ class TileCache {
         // 2) saved copy first for tiles, fonts, icons and the style itself (style is refreshed in the background)
         if ((immutable || style) && f.exists()) { hit(host, false, 0); if (style) refreshLater(url, f, meta); return serve(f, meta); }
         if (immutable || style) { WebResourceResponse s = seed(url); if (s != null) { hit(host, false, 0); if (style) refreshLater(url, f, meta); return s; } }
-        if (!online() || blocked(host)) {                                             // offline / server not answering: no waiting
+        if (!online() || (blocked(host) && relayUrl(url) == null)) {                                             // offline / server not answering: no waiting
             if (!online()) miss(host, "no internet"); else synchronized (this) { stat(host).fail++; version++; }
             if (f.exists()) { hit(host, false, 0); return serve(f, meta); }
             WebResourceResponse s = seed(url); return s != null ? s : empty(404);
         }
         // 3) internet, with a hard deadline (covers slow DNS and filtered connections that just hang)
         try {
-            byte[][] got = pool.submit(() -> download(url, immutable)).get(immutable ? 9 : 6, java.util.concurrent.TimeUnit.SECONDS);
+            byte[][] got = pool.submit(() -> downloadAny(url, immutable)).get(immutable ? 12 : 9, java.util.concurrent.TimeUnit.SECONDS);
             if (got != null) {
                 String type = new String(got[1], "UTF-8");
                 write(f, got[0]); write(meta, got[1]);
@@ -166,13 +215,17 @@ class TileCache {
         if (!online()) { miss(host, "no internet"); return status(503, "Offline", "text/plain", new byte[0]); }
         try {
             Object[] got = pool.submit(() -> {
-                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(7000); c.setReadTimeout(12000);
-                c.setRequestProperty("User-Agent", "XANav/1.0 (car navigation)");
-                int code = c.getResponseCode();
-                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                return new Object[]{ code, in == null ? new byte[0] : read(in), c.getContentType() };
-            }).get(15, java.util.concurrent.TimeUnit.SECONDS);
+                String r = relayUrl(url);
+                if (r != null && preferRelay(host)) {
+                    try { Object[] x = apiCall(r); hit(RELAY_STAT, true, ((byte[]) x[1]).length); return x; } catch (Exception e) { return apiCall(url); }
+                }
+                try { return apiCall(url); }
+                catch (Exception e) {
+                    if (r == null) throw e;
+                    useRelay(host, shortErr(e));
+                    Object[] x = apiCall(r); hit(RELAY_STAT, true, ((byte[]) x[1]).length); return x;
+                }
+            }).get(25, java.util.concurrent.TimeUnit.SECONDS);
             int code = (Integer) got[0]; byte[] body = (byte[]) got[1];
             String type = got[2] == null ? "application/json" : ((String) got[2]).split(";")[0].trim();
             if (code < 400) hit(host, true, body.length); else miss(host, "HTTP " + code);
@@ -180,6 +233,16 @@ class TileCache {
         } catch (java.util.concurrent.TimeoutException e) { return failed(host, "timeout");
         } catch (java.util.concurrent.ExecutionException e) { return failed(host, shortErr(e.getCause()) + ": " + e.getCause());
         } catch (Exception e) { return failed(host, shortErr(e) + ": " + e); }
+    }
+
+    private static Object[] apiCall(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(7000); c.setReadTimeout(12000);
+        c.setRequestProperty("User-Agent", "XANav/1.0 (car navigation)");
+        int code = c.getResponseCode();
+        if (code >= 500 && url.startsWith(RELAY)) throw new java.io.IOException("relay HTTP " + code);
+        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        return new Object[]{ code, in == null ? new byte[0] : read(in), c.getContentType() };
     }
 
     private WebResourceResponse failed(String host, String why) {
