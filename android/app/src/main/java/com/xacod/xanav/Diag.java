@@ -385,6 +385,9 @@ final class Diag {
         for (String k : before.keySet()) if (!now.containsKey(k)) send(kind, k, before.get(k), null);
     }
 
+    /** an event from Live help (e.g. a broadcast it listens to) */
+    void event(String kind, String key, String to) { send(kind, key, null, to); }
+
     private void send(String kind, String key, String from, String to) {
         try {
             JSONObject j = new JSONObject();

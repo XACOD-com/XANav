@@ -389,6 +389,7 @@
 <div id="diag">
   <div id="dgHead">
     <b>Car info</b>
+    <button id="dgLive" class="dgBtn">Live help</button>
     <button id="dgRec" class="dgBtn">● Record</button>
     <button id="dgShare" class="dgBtn main">Send report</button>
     <button id="dgClose" class="dgBtn">Close</button>
@@ -2058,8 +2059,22 @@ if (!window.XANavAndroid && qs.has('cardemo')) window.XANavAndroid = { diagRecor
     serial: ['ttyS1 · locked'], usb: [], inputs: ['touchscreen', 'steering keys'],
     carApps: [{ label: 'CanBus (sample)', pkg: 'com.example.canbus', version: '1.0', system: true, screens: ['com.example.canbus.MainActivity', 'com.example.canbus.DoorWarning'] }],
     settings: { 'system.sample_door_warning': '1' }, props: { 'ro.sample.platform': 'demo' } }) };
-$('diagBtn').onclick = () => { $('diag').classList.add('open'); if (window.XANavAndroid?.diagReport) dgLoad(); dgRender(); };
+$('diagBtn').onclick = () => { $('diag').classList.add('open'); if (window.XANavAndroid?.diagReport) dgLoad(); dgRender(); if (window.XANavAndroid?.liveOn) liveButton(window.XANavAndroid.liveOn(), window.XANavAndroid.liveOn() ? 'code ' + window.XANavAndroid.liveId() : ''); };
 $('dgClose').onclick = () => { $('diag').classList.remove('open'); };
+// Live help: the car sends its events to xacube.ir and answers the developer's read-only questions (off by default, 3 h max)
+function liveButton(on, text) {
+  const b = $('dgLive'); b.classList.toggle('rec', !!on);
+  b.textContent = on ? '● Live help on' + (text ? ' · ' + text : '') : 'Live help';
+}
+window.liveState = on => liveButton(on);
+window.liveStatus = t => { if (window.XANavAndroid?.liveOn?.()) liveButton(true, t); };
+$('dgLive').onclick = () => {
+  const A = window.XANavAndroid; if (!A?.liveStart) return;
+  if (A.liveOn()) { A.liveStop(); liveButton(false); note('Live help switched off', 4000); return; }
+  const id = A.liveStart(); liveButton(true, 'code ' + id);
+  $('dgRec').textContent = '■ Stop'; $('dgRec').classList.add('rec'); dg.rec = true;
+  note('Live help on — tell Claude the code ' + id + '. Then open the door, reverse, play a song. Turns off by itself after 3 hours.', 15000);
+};
 $('dgTabs').onclick = e => { const b = e.target.closest('button'); if (b) { dg.tab = b.dataset.t; dgRender(); } };
 $('dgFilter').oninput = () => dgRender();
 $('dgRec').onclick = () => {

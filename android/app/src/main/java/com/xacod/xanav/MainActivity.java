@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private Diag diag;
     private Updater updater;
     private MapDownloader mapDl;
+    private LiveLink live;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean pageReady = false, appStarted = false;
     private final java.util.ArrayDeque<String> recentLog = new java.util.ArrayDeque<>();
@@ -78,6 +79,10 @@ public class MainActivity extends Activity {
         updater = new Updater(this, this::js);
         mapDl = new MapDownloader(this, tiles, this::js);
         diag = new Diag(this, this::js);
+        live = new LiveLink(this, diag, new LiveLink.Host() {
+            @Override public String mediaInfo() { return MainActivity.this.mediaInfo(); }
+            @Override public void js(String code) { MainActivity.this.js(code); }
+        });
 
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);              // same white as the launch screen: no flash
@@ -461,6 +466,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String mapStatus() { return mapDl.status(); }
         @JavascriptInterface public void mapDownload() { mapDl.start(); }
         @JavascriptInterface public void mapCancel() { mapDl.cancel(); }
+        @JavascriptInterface public String liveStart() { live.start(); return live.id(); }
+        @JavascriptInterface public void liveStop() { live.stop(); }
+        @JavascriptInterface public boolean liveOn() { return live.isOn(); }
+        @JavascriptInterface public String liveId() { return live.id(); }
         // ---- Car info screen
         @JavascriptInterface public String diagReport() { return diag.report(); }
         @JavascriptInterface public void diagRecord(boolean on) { diag.record(on); }
@@ -496,6 +505,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (live != null) live.stop();
         if (diag != null) diag.record(false);
         try { unregisterReceiver(metaReceiver); } catch (Exception ignored) { }
         if (lm != null) { lm.removeUpdates(gpsListener); lm.removeUpdates(networkListener); }
