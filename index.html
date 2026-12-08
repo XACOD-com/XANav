@@ -1029,6 +1029,7 @@ function addOverlays() {
               'icon-allow-overlap': true, 'icon-ignore-placement': true,
               'icon-size': ['interpolate', ['exponential', 2], ['zoom'], 15, 1.6 / 2 ** 6.3, 21.3, 1.6, 23, 1.6 * 2 ** 1.7] },
     paint: { 'icon-opacity': ['*', 0.95, ['get', 'o']] } }, before);
+  if (perf.level >= 3) { useFlatCar(); ready.car = true; return; }
   try { map.addLayer(carLayer); } catch (e) { carLayer.fail('3D car layer: ' + (e?.message || e)); }
 }
 
@@ -1042,7 +1043,7 @@ if (window.XANavAndroid) {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (url, opts) => {
     const r = await nativeFetch(url, opts);
-    if (r.status !== 502 || typeof url !== 'string' || !/komoot|osrm|openstreetmap\.de|open-meteo|overpass/.test(url)) return r;
+    if (r.status !== 502 || typeof url !== 'string' || !/komoot|osrm|openstreetmap\.de|valhalla|open-meteo|overpass/.test(url)) return r;
     let why = ''; try { why = (await r.text()).replace(/^XANav: /, ''); } catch (e) {}
     try { window.XANavAndroid.logLine?.('retry through WebView: ' + url.split('?')[0] + ' (' + why + ')'); } catch (e) {}
     try { return await nativeFetch(url, opts); }
@@ -1050,13 +1051,17 @@ if (window.XANavAndroid) {
   };
 }
 // two free routing servers (same OSRM format); the second is used when the first fails or is too slow
-const ROUTERS = [['OSRM', 'https://router.project-osrm.org/route/v1/driving/'], ['OSM.de', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/']];
+const osrmUrl = base => (a, b) => `${base}${a.join(',')};${b.join(',')}?overview=full&geometries=geojson&steps=true`;
+// Valhalla answers in the same OSRM shape (format=osrm), from different servers: a third way through when the first two are blocked
+const valhallaUrl = (a, b) => 'https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify({
+  locations: [{ lon: a[0], lat: a[1] }, { lon: b[0], lat: b[1] }], costing: 'auto', format: 'osrm', shape_format: 'geojson', directions_options: { units: 'kilometers' } }));
+const ROUTERS = [['OSRM', osrmUrl('https://router.project-osrm.org/route/v1/driving/')], ['OSM.de', osrmUrl('https://routing.openstreetmap.de/routed-car/route/v1/driving/')], ['Valhalla', valhallaUrl]];
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
 async function fetchRoute(from, to) {
   const tried = [];
   for (const [name, base] of ROUTERS) {
     try {
-      const res = await withTimeout(fetch(`${base}${from.join(',')};${to.join(',')}?overview=full&geometries=geojson&steps=true`), 15000, name);
+      const res = await withTimeout(fetch(base(from, to)), 15000, name);
       if (!res.ok) { let t = ''; try { t = (await res.text()).slice(0, 120); } catch (e) {} throw new Error(`${name} answered ${res.status}${t ? ' (' + t.replace(/^XANav: /, '') + ')' : ''}`); }
       const j = await withTimeout(res.json(), 10000, name);
       if (!j.routes?.length) throw new Error(`${name}: ${j.code || 'no route'}${j.message ? ' – ' + j.message : ''}`);
@@ -1439,14 +1444,23 @@ function perfStep(now) {
   perf.fps = Math.round(perf.frames * 1000 / (now - perf.since)); perf.frames = 0; perf.since = now;
   if (document.hidden || !maybeReveal.done) return;
   if (perf.fps < (perf.level >= 2 ? 24 : 40)) perf.slow++; else perf.slow = 0;
-  if (perf.slow >= 2 && perf.level < 2) {
-    perf.level++; perf.slow = 0;
-    if (perf.level === 1) applyLite();
+  // very weak graphics (single-digit fps): skip straight to the lightest mode instead of waiting level by level
+  const jump = perf.fps < 12 && perf.level < 3 && perf.slow >= 1;
+  if (jump || (perf.slow >= 2 && perf.level < 3)) {
+    perf.level = jump ? 3 : perf.level + 1; perf.slow = 0;
+    applyLite();
     try { localStorage.setItem('xa.perf', String(perf.level)); } catch (e) {}
   }
 }
-function applyLite() { if (perf.level >= 1 && map.getLayer('building-3d')) map.setLayoutProperty('building-3d', 'visibility', 'none'); }
-try { perf.level = Math.min(2, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
+function applyLite() {
+  if (perf.level >= 1 && map.getLayer('building-3d')) map.setLayoutProperty('building-3d', 'visibility', 'none');
+  if (perf.level >= 3) {                       // level 3: the 3D car costs too much on this unit — use the light car arrow
+    carLayer.renderer = null; carLayer.failed = true;
+    try { if (map.getLayer('car-3d')) map.removeLayer('car-3d'); } catch (e) {}
+    useFlatCar(); ready.car = true; window.ld?.('car', 'ok', 'Car', 'light arrow (fast mode)'); maybeReveal();
+  }
+}
+try { perf.level = Math.min(3, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
 let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
 let simSpeed = 0, last = performance.now(), lastLine = 0;
 function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); }
@@ -1492,7 +1506,9 @@ function tick(now) {
 
   const k2 = Math.min(1, dt * 4);
   camPitch += ((is3D ? 60 : 0) - camPitch) * k2;
-  camZoom += ((is3D ? ZOOM_3D : ZOOM_2D) - camZoom) * k2;
+  // backup picture maps stop at zoom 19: going closer only stretches them blurry, so stay where they are sharp
+  const zWant = is3D ? ZOOM_3D : ZOOM_2D, zMax = backup.active ? Math.min(zWant, 18.6) : zWant;
+  camZoom += (zMax - camZoom) * k2;
   if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
   else map.triggerRepaint();
 
@@ -1928,7 +1944,7 @@ function dgRender() {
     body.innerHTML = Object.keys(dev).map(k => `<div class="dgRow"><small>${esc(k)}</small><br>${esc(dev[k])}</div>`).join('') +
       `<div class="dgRow"><small>music display</small><br>${esc(window.XANavAndroid.diagMedia?.() || '?').replace(/\n/g, '<br>')}` +
       `<br><button class="dgOpen" data-music="1">Turn on music access</button></div>` +
-      `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
+      `<div class="dgRow"><small>smoothness</small><br>${perf.fps} fps · quality level ${perf.level} (0 full, 1 no 3D buildings, 2 steady 30 fps, 3 light car arrow)${OLD_GPU ? ' · old graphics mode' : ''}</div>` +
       `<div class="dgRow"><small>problems seen</small><br>${esc((window.__xErr || []).join(' | ') || 'none')}</div>` +
       `<div class="dgRow"><small>serial ports (canbox / MCU line)</small><br>${esc((d.serial || []).join(', ') || '—')}</div>` +
       `<div class="dgRow"><small>USB devices</small><br>${esc((d.usb || []).join(', ') || '—')}</div>` +
@@ -2005,6 +2021,13 @@ function dgMailTo() { try { return localStorage.getItem('xa.reportMail') || ''; 
 $('dgBody').addEventListener('change', e => { if (e.target.id === 'dgMail') try { localStorage.setItem('xa.reportMail', e.target.value.trim()); } catch (x) {} });
 $('dgShare').onclick = () => {
   const A = window.XANavAndroid, btn = $('dgShare'); if (!A?.diagShare) return;
+  const typed = ($('dgMail')?.value || dgMailTo()).trim();
+  if (!typed.includes('@')) {                            // no address yet: ask for it instead of opening a confusing share menu
+    if (dg.tab !== 'over') { dg.tab = 'over'; dgRender(); }
+    const f = $('dgMail'); if (f) { f.focus(); f.style.outline = '3px solid #f59e0b'; }
+    note('Type your Gmail address in the box first, then tap Send report again', 8000);
+    return;
+  }
   btn.textContent = 'Preparing…';
   setTimeout(() => {                                     // let the button repaint first: building the report takes a moment
     let r;

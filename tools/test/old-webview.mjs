@@ -31,7 +31,7 @@ let failed = false;
 async function run(name, blockMain) {
   const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
   if (blockMain) args.push('--proxy-pac-url=data:application/x-javascript-config;base64,' +
-    Buffer.from('function FindProxyForURL(u,h){return /openfreemap|project-osrm/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
+    Buffer.from('function FindProxyForURL(u,h){return /openfreemap|project-osrm|routing\\.openstreetmap/.test(h)?"PROXY 10.255.255.1:80":"DIRECT";}').toString('base64'));
   const b = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args });
   let bad = false;
   try {
