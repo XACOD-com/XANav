@@ -54,7 +54,17 @@ import java.util.Map;
 public class MainActivity extends Activity {
     static final String HOST = "appassets.androidplatform.net";
     static final String START_URL = "https://" + HOST + "/web/index.html";
-    private static final int REQ_LOCATION = 7;
+    private static final int REQ_LOCATION = 7, REQ_SCREEN = 8;
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_SCREEN) return;
+        if (res != RESULT_OK || data == null) { log("live help: screen viewing not allowed"); return; }
+        try {
+            android.media.projection.MediaProjectionManager pm = (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            live.setProjection(pm.getMediaProjection(res, data));
+        } catch (Exception e) { log("screen viewing: " + e); }
+    }
 
     private WebView web;
     private LocationManager lm;
@@ -86,6 +96,14 @@ public class MainActivity extends Activity {
         live = new LiveLink(this, diag, new LiveLink.Host() {
             @Override public String mediaInfo() { return MainActivity.this.mediaInfo(); }
             @Override public void js(String code) { MainActivity.this.js(code); }
+        });
+        live.setAsker((title, text) -> {                    // runs on Live help's thread: show the dialog on screen and wait
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1); final boolean[] ok = { false };
+            ui.post(() -> new AlertDialog.Builder(this).setTitle(title).setMessage(text).setCancelable(false)
+                    .setPositiveButton("Allow", (d, w) -> { ok[0] = true; done.countDown(); })
+                    .setNegativeButton("Deny", (d, w) -> done.countDown()).show());
+            try { done.await(120, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            return ok[0];
         });
 
         root = new android.widget.FrameLayout(this);
@@ -531,7 +549,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String mapStatus() { return mapDl.status(); }
         @JavascriptInterface public void mapDownload() { mapDl.start(); }
         @JavascriptInterface public void mapCancel() { mapDl.cancel(); }
-        @JavascriptInterface public String liveStart() { live.start(); return live.id(); }
+        @JavascriptInterface public String liveStart() {
+            live.start();
+            if (!live.hasScreen() && Build.VERSION.SDK_INT >= 21) ui.post(() -> {      // Android asks the driver to allow screen viewing
+                try {
+                    android.media.projection.MediaProjectionManager pm = (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                    startActivityForResult(pm.createScreenCaptureIntent(), REQ_SCREEN);
+                } catch (Exception e) { log("screen viewing: " + e); }
+            });
+            return live.id();
+        }
         @JavascriptInterface public void liveStop() { live.stop(); }
         @JavascriptInterface public boolean liveOn() { return live.isOn(); }
         @JavascriptInterface public String liveId() { return live.id(); }

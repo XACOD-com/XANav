@@ -68,9 +68,89 @@ class LiveLink {
         new Thread(this::loop, "xanav-live").start();
     }
 
+    // ---------------------------------------------------------------- screen viewing (the driver allows it in Android's dialog)
+    private android.media.projection.MediaProjection projection;
+    private android.media.ImageReader reader;
+    private android.hardware.display.VirtualDisplay vdisplay;
+
+    void setProjection(android.media.projection.MediaProjection p) {
+        releaseScreen(); projection = p;
+        if (p == null) return;
+        android.util.DisplayMetrics m = ctx.getResources().getDisplayMetrics();
+        reader = android.media.ImageReader.newInstance(m.widthPixels, m.heightPixels, android.graphics.PixelFormat.RGBA_8888, 2);
+        vdisplay = p.createVirtualDisplay("xanav-live", m.widthPixels, m.heightPixels, m.densityDpi,
+                android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+        MainActivity.logStatic("live help: screen viewing allowed");
+    }
+    private void releaseScreen() {
+        try { if (vdisplay != null) vdisplay.release(); } catch (Exception ignored) { }
+        try { if (reader != null) reader.close(); } catch (Exception ignored) { }
+        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        vdisplay = null; reader = null; projection = null;
+    }
+    boolean hasScreen() { return reader != null; }
+
+    /** the monitor's screen right now, as a JPEG (base64) */
+    private Object screen(int w, int quality) throws Exception {
+        if (reader == null) return "screen viewing not allowed (tap Live help again and allow the screen capture)";
+        android.media.Image img = null;
+        for (int i = 0; i < 20 && img == null; i++) { img = reader.acquireLatestImage(); if (img == null) Thread.sleep(100); }
+        if (img == null) return "no screen frame yet";
+        try {
+            android.media.Image.Plane pl = img.getPlanes()[0];
+            int pw = pl.getPixelStride(), rs = pl.getRowStride(), iw = img.getWidth(), ih = img.getHeight();
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(rs / pw, ih, android.graphics.Bitmap.Config.ARGB_8888);
+            b.copyPixelsFromBuffer(pl.getBuffer());
+            android.graphics.Bitmap c = android.graphics.Bitmap.createBitmap(b, 0, 0, iw, ih);
+            if (w < iw) c = android.graphics.Bitmap.createScaledBitmap(c, w, Math.round(ih * (float) w / iw), true);
+            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+            c.compress(android.graphics.Bitmap.CompressFormat.JPEG, Math.max(20, Math.min(90, quality)), o);
+            JSONObject r = new JSONObject(); r.put("jpeg", android.util.Base64.encodeToString(o.toByteArray(), android.util.Base64.NO_WRAP));
+            r.put("w", c.getWidth()); r.put("h", c.getHeight());
+            return r;
+        } finally { img.close(); }
+    }
+
+    // ---------------------------------------------------------------- actions: only after the driver taps Allow on the monitor
+    interface Asker { boolean ask(String title, String text); }     // shows a dialog on the monitor, waits for Allow / Deny
+    private Asker asker;
+    void setAsker(Asker a) { asker = a; }
+
+    /** {kind: broadcast|activity|service|setting, action, pkg, cls, extras:{k:v}, key, value, why} */
+    private Object act(JSONObject q) throws Exception {
+        String kind = q.optString("kind"), why = q.optString("why", "");
+        Intent i = new Intent();
+        if (q.has("action")) i.setAction(q.getString("action"));
+        if (q.has("pkg") && q.has("cls")) i.setClassName(q.getString("pkg"), q.getString("cls"));
+        else if (q.has("pkg")) i.setPackage(q.getString("pkg"));
+        JSONObject ex = q.optJSONObject("extras");
+        if (ex != null) for (java.util.Iterator<String> it = ex.keys(); it.hasNext(); ) {
+            String k = it.next(); Object v = ex.get(k);
+            if (v instanceof Integer) i.putExtra(k, (Integer) v); else if (v instanceof Boolean) i.putExtra(k, (Boolean) v);
+            else if (v instanceof Double) i.putExtra(k, (Double) v); else if (v instanceof Long) i.putExtra(k, (Long) v); else i.putExtra(k, String.valueOf(v));
+        }
+        String what;
+        switch (kind) {
+            case "broadcast": what = "Send a message to the car apps:\n" + i.toUri(0); break;
+            case "activity": what = "Open this screen:\n" + i.toUri(0); break;
+            case "service": what = "Start this car service:\n" + i.toUri(0); break;
+            case "setting": what = "Change setting " + q.optString("table", "system") + "." + q.optString("key") + " to " + q.optString("value"); break;
+            default: return "unknown action";
+        }
+        if (asker == null || !asker.ask("Claude wants to change something", (why.isEmpty() ? "" : why + "\n\n") + what)) return "denied by the driver";
+        MainActivity.logStatic("live help action allowed: " + what);
+        switch (kind) {
+            case "broadcast": ctx.sendBroadcast(i); return "sent";
+            case "activity": i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(i); return "opened";
+            case "service": return String.valueOf(ctx.startService(i));
+            default: return diag.putSetting(q.optString("key"), q.optString("value"));
+        }
+    }
+
     synchronized void stop() {
         if (!on) return;
         on = false;
+        releaseScreen();
         for (BroadcastReceiver r : listeners) try { ctx.unregisterReceiver(r); } catch (Exception ignored) { }
         listeners.clear();
         MainActivity.logStatic("live help OFF");
@@ -126,6 +206,8 @@ class LiveLink {
                 case "media": return host.mediaInfo();
                 case "volumes": return new JSONArray(diag.volumes());
                 case "logcat": return Diag.run("logcat -d -t 600", 8000);
+                case "screen": return screen(q.optInt("w", 1024), q.optInt("quality", 60));
+                case "act": return act(q);
                 case "file": return readFile(a, q.optInt("max", 256 * 1024));
                 case "chunk": return chunk(a, q.optLong("off", 0), Math.min(q.optInt("len", 900 * 1024), 1024 * 1024));
                 case "ls": return list(a);
