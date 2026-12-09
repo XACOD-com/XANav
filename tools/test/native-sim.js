@@ -30,6 +30,7 @@
     setProp: function (id, kind, k, v) { run(function () { if (!m.getLayer(id)) return; kind === 'layout' ? m.setLayoutProperty(id, k, JSON.parse(v)) : m.setPaintProperty(id, k, JSON.parse(v)); }); },
     addImage: function (n, b64, pr) { var im = new Image(); im.onload = function () { imgs[n] = [im, pr]; run(function () { if (styled) addImgs(); }); }; im.src = 'data:image/png;base64,' + b64; },
     jumpTo: function (lng, lat, z, b, p) { run(function () { m.jumpTo({ center: [lng, lat], zoom: z, bearing: b, pitch: Math.min(60, p) }); }); },
+    follow: function (lng, lat, z, b, p, ms) { run(function () { m.easeTo({ center: [lng, lat], zoom: z, bearing: b, pitch: Math.min(60, p), duration: ms, easing: function (t) { return t; } }); }); },
     setPadding: function (l, t, r, b) { run(function () { m.setPadding({ left: l, top: t, right: r, bottom: b }); }); },
     camera: function () { if (!m) return '{}'; var c = m.getCenter(); return JSON.stringify({ lng: c.lng, lat: c.lat, zoom: m.getZoom(), bearing: m.getBearing(), pitch: m.getPitch() }); },
     project: function (j) { if (!m) return '[]'; return JSON.stringify(JSON.parse(j).map(function (p) { var s = m.project(p); return [s.x, s.y]; })); },

@@ -217,6 +217,12 @@ class NativeMap {
                     .target(new LatLng(lat, lng)).zoom(toNativeZoom(zoom)).bearing(bearing).tilt(Math.min(60, pitch)).build())));
         }
 
+        /** follow the car: glide linearly to this camera over ms (called ~10× a second; the map animates every frame itself) */
+        @JavascriptInterface public void follow(double lng, double lat, double zoom, double bearing, double pitch, int ms) {
+            post(() -> map.easeCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder()
+                    .target(new LatLng(lat, lng)).zoom(toNativeZoom(zoom)).bearing(bearing).tilt(Math.min(60, pitch)).build()), ms, false));
+        }
+
         @JavascriptInterface public void setPadding(int l, int t, int r, int b) {
             post(() -> map.setPadding((int) (l * density), (int) (t * density), (int) (r * density), (int) (b * density)));
         }

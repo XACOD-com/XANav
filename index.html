@@ -979,8 +979,20 @@ class NativeMarker {
 NativeMarker.all = new Set();
 const MarkerCls = NATIVE ? NativeMarker : maplibregl.Marker;
 // once per frame: one projection call for the car and all markers
+let lastFollow = 0;
+function nativeFollow(now) {
+  if (now - lastFollow < 100) return; lastFollow = now;
+  const b = is3D ? shownBearing + VIEW_YAW : 0, c = map.cam;
+  c.center = car.pos.slice(); c.zoom = camZoom; c.bearing = b; c.pitch = camPitch; map.moved = false;
+  map.N.follow(car.pos[0], car.pos[1], camZoom, b, camPitch, 140);
+}
 function nativeFrame() {
   if (!NATIVE || !map.ready) return;
+  if (follow && !NativeMarker.all.size) {                       // the car sits on the camera centre: no projection, no per-frame work
+    const w = $('mapWrap'), top = Math.round(w.clientHeight * 0.66);
+    carOverlay.draw([w.clientWidth / 2, (top + w.clientHeight) / 2]);
+    return;
+  }
   const ms = [...NativeMarker.all], pts = map.projectMany([car.pos, ...ms.map(m => m.ll)]);
   if (!pts.length) return;
   carOverlay.draw(pts[0]);
@@ -1063,6 +1075,8 @@ const carLayer = {
 };
 
 
+// what changes the car's look besides its angle: lights, turn signal blink, the model arriving
+const lightsKey = () => [night, signalOn, signal, carOverlay.group ? carOverlay.group.children.length : 0].join('|');
 // the 3D car above the native map: its own small three.js canvas, placed on the car's spot every frame
 const carOverlay = {
   started: false, renderer: null,
@@ -1091,7 +1105,11 @@ const carOverlay = {
   draw(pt) {
     if (!this.renderer || !pt) return;
     const W = this.W, H = this.H, AY = 0.7, cam = map.cam, p = (cam.pitch || 0) * Math.PI / 180;   // car's spot 70 % down the canvas
-    $('nmCar').style.transform = `translate(${(pt[0] - W / 2).toFixed(1)}px,${(pt[1] - H * AY).toFixed(1)}px)`;
+    const tr = `translate(${Math.round(pt[0] - W / 2)}px,${Math.round(pt[1] - H * AY)}px)`;
+    if (tr !== this.tr) { this.tr = tr; $('nmCar').style.transform = tr; }
+    // redraw only when the car looks different (angle, zoom, tilt, lights): a still canvas costs the weak unit nothing
+    const key = [Math.round((car.bearing - (cam.bearing || 0)) / 1.5), Math.round(cam.zoom * 20), Math.round(cam.pitch), lightsKey()].join();
+    if (key === this.key) return; this.key = key;
     const k = 2 * PPM(cam.zoom);                                  // CSS px per metre (512-px tiles: 2× PPM)
     const c = this.camera; c.left = -W / 2 / k; c.right = W / 2 / k; c.top = H * AY / k; c.bottom = -H * (1 - AY) / k; c.updateProjectionMatrix();
     c.position.set(0, 100 * Math.cos(p), 100 * Math.sin(p)); c.up.set(0, Math.sin(p), -Math.cos(p)); c.lookAt(0, 0, 0);
@@ -1192,7 +1210,7 @@ function remainingRouteFC() {                    // what is still ahead, cut per
 }
 let lastArrows = 0;
 function updateArrows(now) {                      // chevrons flowing forward just ahead of the car
-  if (now - lastArrows < 40) return; lastArrows = now;
+  if (now - lastArrows < (NATIVE ? 250 : 40)) return; lastArrows = now;
   const src = map.getSource('route-arrows'); if (!src) return;
   if (nav.mode !== 'nav') { src.setData({ type: 'FeatureCollection', features: [] }); return; }
   const spacing = 7, reach = 70, phase = (now / 1000 * 6) % spacing, feats = [];   // short run in front of the car, like Tesla
@@ -1215,6 +1233,9 @@ function addOverlays() {
     paint: { 'line-color': '#1f4fb8', 'line-width': width(7, 26) } }, before);
   map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ['coalesce', ['get', 'color'], '#4a7cf0'], 'line-width': width(4, 18) } }, before);
+  map.addSource('xa-dest', { type: 'geojson', data: nav.dest && nav.mode === 'nav' ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: nav.dest } } : { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'xa-dest-halo', type: 'circle', source: 'xa-dest', paint: { 'circle-radius': 16, 'circle-color': '#ef4444', 'circle-opacity': 0.25 } });
+  map.addLayer({ id: 'xa-dest', type: 'circle', source: 'xa-dest', paint: { 'circle-radius': 9, 'circle-color': '#ef4444', 'circle-stroke-width': 3, 'circle-stroke-color': '#ffffff' } });
   if (!map.hasImage('chevron')) map.addImage('chevron', chevronImage(), { pixelRatio: 2 });
   map.addSource('route-arrows', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'route-arrows', type: 'symbol', source: 'route-arrows',
@@ -1283,9 +1304,10 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
   nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0;
-  destMarker?.remove();
-  const el = document.createElement('div'); el.className = 'dest-pin';
-  destMarker = new MarkerCls({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map);
+  destMarker?.remove(); destMarker = null;
+  if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
+  else { const el = document.createElement('div'); el.className = 'dest-pin';
+    destMarker = new MarkerCls({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map); }
   map.getSource('route-all')?.setData(lineFC(nav.route.coords));
   map.getSource('route-left')?.setData(lineFC(nav.route.coords));
   if (!sim && gps.pos) { const sn = snapToRoute(gps.pos); gps.snapped = sn.off < 35 ? sn.point : null; }
@@ -1327,6 +1349,7 @@ async function prefetchRoute(route) {
 function endRoute() {
   gps.snapped = null; gps.along = null;
   nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null;
+  if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
   $('hint').textContent = '🔍  Where to? — search or tap the map'; $('hint').style.display = 'block';
@@ -1702,7 +1725,8 @@ function tick(now) {
   // backup picture maps stop at zoom 19: going closer only stretches them blurry, so stay where they are sharp
   const zWant = is3D ? ZOOM_3D : ZOOM_2D, zMax = backup.active ? Math.min(zWant, 18.6) : zWant;
   camZoom += (zMax - camZoom) * k2;
-  if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
+  if (follow && NATIVE) nativeFollow(now);                  // the native map glides the camera itself, 60 fps, between our updates
+  else if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
   else map.triggerRepaint();
   nativeFrame();
 

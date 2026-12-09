@@ -99,7 +99,7 @@ class LiveLink {
                 for (int i = 0; i < qs.length(); i++) {
                     JSONObject q = qs.getJSONObject(i);
                     lastAsk = Math.max(lastAsk, q.optInt("n"));
-                    out.append(new JSONObject().put("type", "answer").put("n", q.optInt("n")).put("q", q).put("out", answer(q))).append('\n');
+                    post(new JSONObject().put("type", "answer").put("n", q.optInt("n")).put("q", q).put("out", answer(q)).toString());   // one per request: file parts are big
                 }
                 if (qs.length() > 0) ctx.getSharedPreferences("xanav-live", Context.MODE_PRIVATE).edit().putInt("lastAsk", lastAsk).apply();
                 if (out.length() > 0) post(out.toString());
@@ -127,6 +127,7 @@ class LiveLink {
                 case "volumes": return new JSONArray(diag.volumes());
                 case "logcat": return Diag.run("logcat -d -t 600", 8000);
                 case "file": return readFile(a, q.optInt("max", 256 * 1024));
+                case "chunk": return chunk(a, q.optLong("off", 0), Math.min(q.optInt("len", 900 * 1024), 1024 * 1024));
                 case "ls": return list(a);
                 case "provider": return provider(a);
                 case "listen": return listen(q.optJSONArray("actions"), q.optInt("secs", 120));
@@ -145,6 +146,18 @@ class LiveLink {
             for (int i = 0; i < Math.min(d.length, 2000); i++) if (d[i] == 0) { text = false; break; }
             return text ? new String(d, "UTF-8") : "base64:" + android.util.Base64.encodeToString(d, android.util.Base64.NO_WRAP);
         }
+    }
+
+    /** a piece of a readable file (e.g. a system app's .apk), so large files can be copied in parts */
+    private static JSONObject chunk(String path, long off, int len) throws Exception {
+        File f = new File(path); JSONObject o = new JSONObject();
+        o.put("size", f.length()); o.put("off", off);
+        if (!f.canRead()) { o.put("error", "not readable"); return o; }
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            r.seek(off); byte[] b = new byte[(int) Math.max(0, Math.min(len, f.length() - off))]; r.readFully(b);
+            o.put("len", b.length); o.put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP));
+        }
+        return o;
     }
 
     private static JSONArray list(String path) throws Exception {
