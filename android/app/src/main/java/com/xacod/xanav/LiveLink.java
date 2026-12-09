@@ -64,6 +64,7 @@ class LiveLink {
         if (on) return;
         on = true; startedAt = System.currentTimeMillis(); lastAsk = ctx.getSharedPreferences("xanav-live", Context.MODE_PRIVATE).getInt("lastAsk", 0);
         diag.record(true);
+        startCarBus();
         MainActivity.logStatic("live help ON, code " + id);
         new Thread(this::loop, "xanav-live").start();
     }
@@ -147,9 +148,38 @@ class LiveLink {
         }
     }
 
+    // ---------------------------------------------------------------- the head unit's car service: raw canbox messages
+    private CarBus carBus;
+    private final java.util.Map<String, String> lastFrame = new java.util.HashMap<>();
+    private long framesTotal;
+    private void startCarBus() {
+        if (carBus == null) carBus = new CarBus(ctx);
+        boolean ok = carBus.listen((topic, b) -> {
+            if ("CanbusModule.data".equals(topic)) {
+                byte[] v = b.getByteArray("value"); if (v == null) return;
+                framesTotal++;
+                String cmd = v.length > 1 ? String.format("cmd 0x%02X", v[1]) : "short";
+                String hex = CarBus.hex(v);
+                synchronized (lastFrame) { if (hex.equals(lastFrame.get(cmd))) return; lastFrame.put(cmd, hex); }
+                diag.event("canbus", cmd, hex);                   // only when a message changes: door, radar, AC, steering…
+            } else diag.event("carservice", topic, CarBus.toJson(b).toString());
+        });
+        diag.event("carservice", "listening", ok ? "yes" : "car service not found");
+    }
+    private JSONObject carbusInfo() throws Exception {
+        if (carBus == null) carBus = new CarBus(ctx);
+        JSONObject o = new JSONObject();
+        o.put("available", carBus.available()); o.put("framesSinceStart", framesTotal);
+        for (String k : new String[]{ "CanbusModule.canboxVersion", "CanbusModule.selectId", "CanbusModule.checkid", "McuModule.accStatus", "AppsModule.hostBackcar" })
+            o.put(k, CarBus.toJson(carBus.get(k)));
+        synchronized (lastFrame) { o.put("lastFrames", new JSONObject(lastFrame)); }
+        return o;
+    }
+
     synchronized void stop() {
         if (!on) return;
         on = false;
+        if (carBus != null) carBus.stop();
         releaseScreen();
         for (BroadcastReceiver r : listeners) try { ctx.unregisterReceiver(r); } catch (Exception ignored) { }
         listeners.clear();
@@ -208,6 +238,7 @@ class LiveLink {
                 case "logcat": return Diag.run("logcat -d -t 600", 8000);
                 case "screen": return screen(q.optInt("w", 1024), q.optInt("quality", 60));
                 case "act": return act(q);
+                case "carbus": return carbusInfo();
                 case "file": return readFile(a, q.optInt("max", 256 * 1024));
                 case "chunk": return chunk(a, q.optLong("off", 0), Math.min(q.optInt("len", 900 * 1024), 1024 * 1024));
                 case "ls": return list(a);
