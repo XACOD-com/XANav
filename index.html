@@ -2187,22 +2187,30 @@ function fitLine(id) {                                 // long names glide from 
 // In the browser preview it shows a sample so the layout can be judged.
 const music = { playing: true };
 function setNowPlaying({ title, artist, art, source } = {}) {
-  if (!title) { $('music').style.display = 'none'; return; }
-  $('music').style.display = 'flex'; $('mTitle').textContent = title; $('mArtist').textContent = artist || '';
+  music.title = title || '';
+  if (!title) { clearTimeout(musicHideTimer); $('music').style.display = 'none'; return; }
+  if (music.playing === false) { musicIdle(false); } else $('music').style.display = 'flex'; $('mTitle').textContent = title; $('mArtist').textContent = artist || '';
   $('mArtist').textContent = [artist, source || 'Bluetooth'].filter(Boolean).join(' · ');
   $('mArt').style.backgroundImage = art ? `url(${art})` : ''; $('mArt').classList.toggle('nocover', !art);
   $('mBlur').style.backgroundImage = art ? `url(${art})` : 'radial-gradient(circle at 25% 30%, #c2369a, transparent 60%), radial-gradient(circle at 80% 75%, #5b3df0, transparent 60%)';
   requestAnimationFrame(() => { fitLine('mTitleBox'); fitLine('mArtistBox'); });
 }
 window.setNowPlaying = setNowPlaying;
-window.setMusicPlaying = (p) => { music.playing = !!p; $('music').classList.toggle('paused', !music.playing);
+// no music playing for 10 s (stopped or paused) -> the widget goes away; it comes back as soon as something plays
+let musicHideTimer = 0;
+function musicIdle(playing) {
+  clearTimeout(musicHideTimer);
+  if (playing) { if (music.title) $('music').style.display = 'flex'; return; }
+  musicHideTimer = setTimeout(() => { if (!music.playing) $('music').style.display = 'none'; }, 10000);
+}
+window.setMusicPlaying = (p) => { music.playing = !!p; musicIdle(music.playing); $('music').classList.toggle('paused', !music.playing);
   $('mPlay').innerHTML = music.playing ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>' : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>'; };                 // the Android side will call this
 $('mPlay').onclick = () => {
   music.playing = !music.playing;
   $('music').classList.toggle('paused', !music.playing);
   $('mPlay').innerHTML = music.playing ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
                                        : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
-  window.XANavAndroid?.media?.(music.playing ? 'play' : 'pause');
+  window.XANavAndroid?.media?.(music.playing ? 'play' : 'pause'); musicIdle(music.playing);
 };
 $('mPrev').onclick = () => window.XANavAndroid?.media?.('previous');
 $('mNext').onclick = () => window.XANavAndroid?.media?.('next');

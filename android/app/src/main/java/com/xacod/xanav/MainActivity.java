@@ -537,7 +537,10 @@ public class MainActivity extends Activity {
             if (fbTitle == null || System.currentTimeMillis() - fbAt > 30 * 60 * 1000) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
             JSONObject o = new JSONObject();
             o.put("title", fbTitle); if (fbArtist != null) o.put("artist", fbArtist); o.put("source", fbSource == null ? "Music" : fbSource);
-            js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(" + fbPlaying + ")");
+            boolean playingNow = fbPlaying;
+            if (current != null && fbVia != null && fbVia.endsWith(current.getPackageName()) && current.getPlaybackState() != null)
+                playingNow = current.getPlaybackState().getState() == PlaybackState.STATE_PLAYING;   // the player's real state wins
+            js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(" + playingNow + ")");
         } catch (Exception ignored) { }
     }
 
