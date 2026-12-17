@@ -78,7 +78,7 @@
   #nmLayer { display: none; position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; }
   .nativemap #nmLayer { display: block; }
   /* far end of the road fades into the sky colour, like Tesla: hides the low-detail horizon */
-  #horizon { display: none; position: absolute; left: 0; right: 0; top: 0; height: 30%; pointer-events: none;
+  #horizon { display: none; position: absolute; left: 0; right: 0; top: 0; height: 36%; pointer-events: none;
     background: linear-gradient(to bottom, #e9edf2 0%, rgba(233,237,242,.85) 35%, rgba(233,237,242,0) 100%); }
   body.night #horizon { background: linear-gradient(to bottom, #0f1217 0%, rgba(15,18,23,.85) 35%, rgba(15,18,23,0) 100%); }
   .nativemap.view3d #horizon { display: block; }
@@ -1123,7 +1123,7 @@ const carIcon = {
           (c.userData.lights?.beam || []).forEach(m => { m.visible = false; });   // no light cone in the icon
           const half = CAR_LENGTH_M * 0.54, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 200);
           if (view === 'chase') {                  // as the 3D navigation camera sees it: from behind, 60° tilt (car stands upright)
-            const t = 48 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
+            const t = 60 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
           } else { cam.position.set(0, 60, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0); }   // top view: car front (-Z) = top
           r.render(sc, cam); png = cv.toDataURL('image/png').split(',')[1]; r.dispose();
         }
@@ -1228,7 +1228,7 @@ function nightColour(l) {
   return null;
 }
 // Tesla-like native map: less tilt (less far-away map to draw), calm map with only what a driver needs
-const NATIVE_TILT = 48;
+const NATIVE_TILT = 60;   // seen from behind the car (most the native map allows); the horizon fade keeps the far part light
 const CALM_HIDE = /^(poi_r7|poi_r1|poi_transit|airport|waterway_line_label|water_name_line_label|label_other|label_village|label_state|label_country_\d|road_one_way_arrow.*|highway-name-path|building$)$/;
 function tuneStyle() {
   for (const l of map.getStyle().layers) {
