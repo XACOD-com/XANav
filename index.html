@@ -79,8 +79,8 @@
   .nativemap #nmLayer { display: block; }
   /* far end of the road fades into the sky colour, like Tesla: hides the low-detail horizon */
   #horizon { display: none; position: absolute; left: 0; right: 0; top: 0; height: 36%; pointer-events: none;
-    background: linear-gradient(to bottom, #e9edf2 0%, rgba(233,237,242,.85) 35%, rgba(233,237,242,0) 100%); }
-  body.night #horizon { background: linear-gradient(to bottom, #0f1217 0%, rgba(15,18,23,.85) 35%, rgba(15,18,23,0) 100%); }
+    background: linear-gradient(to bottom, #eceef1 0%, rgba(236,238,241,.85) 35%, rgba(236,238,241,0) 100%); }
+  body.night #horizon { background: linear-gradient(to bottom, #16181b 0%, rgba(22,24,27,.85) 35%, rgba(22,24,27,0) 100%); }
   .nativemap.view3d #horizon { display: block; }
   #nmCar { position: absolute; left: 0; top: 0; }
   html.nativemap, .nativemap body, .nativemap #app, .nativemap #mapWrap, .nativemap #map { background: transparent !important; }
@@ -1234,6 +1234,33 @@ const NATIVE_TILT = 60;   // seen from behind the car (most the native map allow
 // shops, boundaries, small labels) is hidden — less to draw, nothing to distract.
 const CALM_KEEP = /^(background|water|(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street)(_casing)?|highway-name-(major|minor)|label_(city|city_capital|town)|route-.*|xa-.*)$/;
 const CALM_HIDE = { test: id => !CALM_KEEP.test(id) };
+// what roads to draw: while navigating only the route itself (ground + blue line); without a route only main roads
+const ROAD_LAYER = /^(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street)(_casing)?$|^highway-name-(major|minor)$/;
+const MAIN_ROAD = /_(motorway|motorway_link|trunk_primary|secondary_tertiary|link)(_casing)?$|^highway-name-major$/;
+let roadMode = '';
+function applyRoadMode() {
+  if (!NATIVE || !map.getStyle()) return;
+  const mode = nav.mode === 'nav' && nav.route ? 'route' : 'main';
+  for (const l of map.getStyle().layers) {
+    if (!ROAD_LAYER.test(l.id)) continue;
+    const show = mode === 'main' && MAIN_ROAD.test(l.id);
+    map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
+  }
+  roadMode = mode;
+}
+// Tesla-like palettes for the native map (dark: charcoal ground, grey roads; light: pale grey ground, white roads; blue route)
+const TESLA = {
+  dark:  { ground: '#16181b', water: '#1c2530', road: '#3a3e45', edge: '#2a2d32', label: '#9ea4ad', halo: '#16181b', route: '#3e7bfa', routeRoad: '#3a3e45', done: '#4a4e55' },
+  light: { ground: '#eceef1', water: '#c9d5e3', road: '#ffffff', edge: '#d3d7dd', label: '#6b7280', halo: '#eceef1', route: '#3e6ae1', routeRoad: '#ffffff', done: '#c4c8ce' },
+};
+function teslaPaint(l) {
+  const t = night ? TESLA.dark : TESLA.light, id = l.id;
+  if (l.type === 'background') return [['background-color', t.ground]];
+  if (id === 'water') return [['fill-color', t.water]];
+  if (l.type === 'line' && /^(road|bridge|tunnel)_/.test(id)) return [['line-color', /casing/.test(id) ? t.edge : t.road], ['line-opacity', 1]];
+  if (l.type === 'symbol') return [['text-color', t.label], ['text-halo-color', t.halo], ['text-halo-width', 1.5]];
+  return [];
+}
 function tuneStyle() {
   for (const l of map.getStyle().layers) {
     if (NATIVE && CALM_HIDE.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
@@ -1248,6 +1275,7 @@ function tuneStyle() {
       if (m) map.setPaintProperty(l.id, 'line-width', realWidth(m + (/casing/.test(l.id) ? 1.6 : 0)));
       if (/path_pedestrian/.test(l.id)) { map.setPaintProperty(l.id, 'line-dasharray', [1, 0]); map.setPaintProperty(l.id, 'line-opacity', 0.55); }
     }
+    if (NATIVE) { for (const [k, v] of teslaPaint(l)) { try { map.setPaintProperty(l.id, k, v); } catch {} } continue; }
     if (!night) continue;
     const c = nightColour(l); if (c) { try { map.setPaintProperty(l.id, c[0], c[1]); } catch {} }
     if (l.type === 'symbol') { try { map.setPaintProperty(l.id, 'text-color', '#c3c9d3'); map.setPaintProperty(l.id, 'text-halo-color', '#1c2028'); } catch {} }
@@ -1301,12 +1329,21 @@ function addOverlays() {
   const width = (a, b) => realWidth(b === 26 ? 4.8 : 3.4);   // route ribbon ≈ one lane wide
   map.addSource('route-all', { type: 'geojson', data: lineFC(nav.route?.coords ?? []) });
   map.addSource('route-left', { type: 'geojson', data: lineFC(nav.route?.coords ?? []) });
+  if (NATIVE) {                                       // Tesla: the road of the route at normal road width, a blue line along it
+    const T = night ? TESLA.dark : TESLA.light, cap = { 'line-cap': 'round', 'line-join': 'round' };
+    map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.done, 'line-width': realWidth(12) } }, before);
+    map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(13.5) } }, before);
+    map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(12) } }, before);
+    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-opacity': 0.35, 'line-width': realWidth(5) } }, before);
+    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-width': realWidth(3.2) } }, before);
+  } else {
   map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#9aa4b5', 'line-width': width(4, 18) } }, before);
   map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#1f4fb8', 'line-width': width(7, 26) } }, before);
   map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ['coalesce', ['get', 'color'], '#4a7cf0'], 'line-width': width(4, 18) } }, before);
+  }
   map.addSource('xa-dest', { type: 'geojson', data: nav.dest && nav.mode === 'nav' ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: nav.dest } } : { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'xa-dest-halo', type: 'circle', source: 'xa-dest', paint: { 'circle-radius': 16, 'circle-color': '#ef4444', 'circle-opacity': 0.25 } });
   map.addLayer({ id: 'xa-dest', type: 'circle', source: 'xa-dest', paint: { 'circle-radius': 9, 'circle-color': '#ef4444', 'circle-stroke-width': 3, 'circle-stroke-color': '#ffffff' } });
@@ -1377,7 +1414,7 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
-  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0;
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; applyRoadMode();
   destMarker?.remove(); destMarker = null;
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
@@ -1426,7 +1463,7 @@ async function prefetchRoute(route) {
 }
 function endRoute() {
   gps.snapped = null; gps.along = null;
-  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null;
+  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode();
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
@@ -1849,7 +1886,7 @@ function updateNavUI(now) {
 map.on('style.load', () => {
   window.ld?.('style', 'ok', 'Map style', 'ready');
   safe('map colours', tuneStyle); if (backup.active) safe('backup map', addBackupLayer);
-  safe('route & car layers', addOverlays); safe('layout', setPad); safe('lite mode', applyLite);
+  safe('route & car layers', addOverlays); safe('roads', () => { roadMode = ''; applyRoadMode(); }); safe('layout', setPad); safe('lite mode', applyLite);
 });
 
 function safe(what, fn) { try { fn(); } catch (e) { window.__xShowErr?.(what + ': ' + (e?.message || e)); } }
