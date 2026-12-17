@@ -102,9 +102,15 @@ class NativeMap {
                 .rotateGesturesEnabled(true).tiltGesturesEnabled(false).maxZoomPreference(22);
         view = new MapView(c, o);
         parent.addView(view, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        carImg = new android.widget.ImageView(c);
+        carImg.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int cs = Math.round(CAR_DP * density);
+        parent.addView(carImg, 1, new FrameLayout.LayoutParams(cs, cs));
+        carImg.setVisibility(android.view.View.INVISIBLE);
         view.onCreate(null);
         view.getMapAsync(m -> {
             map = m;
+            try { m.setPrefetchZoomDelta(0); } catch (Throwable e) { try { m.setPrefetchesTiles(false); } catch (Throwable ignored) { } }   // only the tiles on screen
             m.getUiSettings().setAttributionEnabled(false); m.getUiSettings().setLogoEnabled(false); m.getUiSettings().setCompassEnabled(false);
             m.addOnMapClickListener(p -> { emit("click", "{\"lngLat\":{\"lng\":" + p.getLongitude() + ",\"lat\":" + p.getLatitude() + "}}"); return true; });
             m.addOnMoveListener(new MapboxMap.OnMoveListener() {
@@ -185,8 +191,26 @@ class NativeMap {
             post(() -> map.setStyle(new Style.Builder().fromJson(json), s -> {
                 style = s;
                 for (Map.Entry<String, Object[]> e : images.entrySet()) s.addImage(e.getKey(), (Bitmap) e.getValue()[0]);
+                startFrames();
                 emit("nstyle", "{}");
             }));
+        }
+
+        /** the car's position, aimed ~1 s ahead (already on the road): car + camera glide to it, drawn every frame */
+        @JavascriptInterface public void location(double lng, double lat, float bearing, float speed) {
+            post(() -> {
+                long now = android.os.SystemClock.uptimeMillis();
+                double[] cur = current(now);
+                from = cur; to = new double[]{ lng, lat, bearing }; t0 = now;
+                dur = hasPos ? Math.max(300, Math.min(1500, now - lastLoc)) : 0;   // glide over the time between updates
+                lastLoc = now; hasPos = true;
+                carImg.setVisibility(android.view.View.VISIBLE);
+            });
+        }
+
+        /** follow the car or let the driver move the map; zoom/tilt glide to their new values */
+        @JavascriptInterface public void track(boolean on, double zoom, double tilt) {
+            post(() -> { trackOn = on; zT = zoom; tiltT = Math.min(60, tilt); });
         }
 
         @JavascriptInterface public void setData(String source, String geojson) {
@@ -208,6 +232,7 @@ class NativeMap {
             if (pixelRatio != density) b = Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * density / pixelRatio)), Math.max(1, Math.round(b.getHeight() * density / pixelRatio)), true);
             Bitmap bb = b;
             images.put(name, new Object[]{ bb, pixelRatio });
+            if ("xa-car".equals(name)) { ui.post(() -> { carImg.setImageBitmap(bb); }); return; }
             post(() -> { if (style != null) style.addImage(name, bb); });
         }
 
@@ -224,7 +249,8 @@ class NativeMap {
         }
 
         @JavascriptInterface public void setPadding(int l, int t, int r, int b) {
-            post(() -> map.setPadding((int) (l * density), (int) (t * density), (int) (r * density), (int) (b * density)));
+            post(() -> { pad = new int[]{ (int) (l * density), (int) (t * density), (int) (r * density), (int) (b * density) };
+                map.setPadding(pad[0], pad[1], pad[2], pad[3]); if (lc != null && lc.isLocationComponentActivated() && trackOn) applyTracking(); });
         }
 
         @JavascriptInterface public String camera() { return cam; }
@@ -311,6 +337,110 @@ class NativeMap {
             Float[] r = new Float[a.size()]; for (int i = 0; i < r.length; i++) r[i] = a.get(i).getAsFloat(); return r;
         }
         return null;
+    }
+
+    // ---------------------------------------------------------------- the car, drawn and moved by the native map itself
+    private com.mapbox.mapboxsdk.location.LocationComponent lc;
+    private boolean trackOn = true; private double trackZoom = 19, trackTilt = 55;
+    private int[] pad = { 0, 0, 0, 0 };
+    @android.annotation.SuppressLint("MissingPermission")
+    private void activateCar(Style s) {
+        try {
+            if (!images.containsKey("xa-car")) s.addImage("xa-car", fallbackCar());
+            com.mapbox.mapboxsdk.location.LocationComponentOptions o = com.mapbox.mapboxsdk.location.LocationComponentOptions.builder(ctx)
+                    .gpsName("xa-car").foregroundName("xa-car").backgroundName("xa-car").bearingName("xa-car")
+                    .foregroundStaleName("xa-car").backgroundStaleName("xa-car")
+                    .accuracyAlpha(0f).elevation(0f).minZoomIconScale(1.5f).maxZoomIconScale(1.5f)
+                    .trackingAnimationDurationMultiplier(1.0f).compassAnimationEnabled(false).pulseEnabled(false)
+                    .trackingGesturesManagement(true).build();
+            lc = map.getLocationComponent();
+            lc.activateLocationComponent(com.mapbox.mapboxsdk.location.LocationComponentActivationOptions.builder(ctx, s)
+                    .locationComponentOptions(o).useDefaultLocationEngine(false).build());
+            lc.setLocationComponentEnabled(true);
+            lc.setRenderMode(com.mapbox.mapboxsdk.location.modes.RenderMode.GPS);
+            styleCar();
+            applyTracking();
+        } catch (Throwable e) { MainActivity.logStatic("native car: " + e); }
+    }
+    // ---------------------------------------------------------------- the car stays fixed on screen, the map glides under it (Waze/Google style)
+    private static final int CAR_DP = 210;
+    private android.widget.ImageView carImg;
+    private double[] from, to; private long t0, dur, lastLoc; private boolean hasPos;
+    private double zCur = Double.NaN, tiltCur = Double.NaN, zT = 19, tiltT = 55, camB = Double.NaN;
+    private boolean framesOn;
+    private double[] current(long now) {
+        if (to == null) return null;
+        if (from == null || dur <= 0) return to.clone();
+        double k = Math.min(1, (now - t0) / (double) dur);
+        double db = ((to[2] - from[2]) % 360 + 540) % 360 - 180;
+        return new double[]{ from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k, (from[2] + db * k + 360) % 360 };
+    }
+    private void startFrames() {
+        if (framesOn) return; framesOn = true;
+        final android.view.Choreographer ch = android.view.Choreographer.getInstance();
+        ch.postFrameCallback(new android.view.Choreographer.FrameCallback() {
+            long last;
+            @Override public void doFrame(long nanos) {
+                try { frame(last == 0 ? 0.016 : (nanos - last) / 1e9); } catch (Throwable e) { MainActivity.logStatic("native frame: " + e); }
+                last = nanos; ch.postFrameCallback(this);
+            }
+        });
+    }
+    private void frame(double dt) {
+        if (map == null) return;
+        double[] p = current(android.os.SystemClock.uptimeMillis()); if (p == null) return;
+        boolean north = tiltT < 1;                                   // 2D: north up
+        int w = view.getWidth(), h = view.getHeight();
+        float cx = pad[0] + (w - pad[0] - pad[2]) / 2f, cy = pad[1] + (h - pad[1] - pad[3]) / 2f;
+        float rot;
+        if (trackOn) {
+            double k = Math.min(1, dt * 3);
+            zCur = Double.isNaN(zCur) ? zT : zCur + (zT - zCur) * k; tiltCur = Double.isNaN(tiltCur) ? tiltT : tiltCur + (tiltT - tiltCur) * k;
+            // the view turns softly after the car (like a camera on a boom), the car itself leans into the turn first
+            double want = north ? 0 : p[2], diff = ((want - camB) % 360 + 540) % 360 - 180;
+            camB = Double.isNaN(camB) ? want : (camB + diff * (1 - Math.exp(-dt * 2.2)) + 360) % 360;
+            if (Double.isNaN(camB)) camB = want;
+            map.moveCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder().target(new LatLng(p[1], p[0]))
+                    .zoom(zCur).bearing(camB).tilt(tiltCur).build()));
+            double rel = ((p[2] - camB) % 360 + 540) % 360 - 180;
+            rot = north ? (float) p[2] : (float) Math.max(-35, Math.min(35, rel));
+        } else {                                                      // driver moved the map: the car sits where it is on the map
+            PointF sp = map.getProjection().toScreenLocation(new LatLng(p[1], p[0])); cx = sp.x; cy = sp.y;
+            rot = carUpright ? 0f : (float) (p[2] - map.getCameraPosition().bearing);
+            zCur = map.getCameraPosition().zoom; tiltCur = map.getCameraPosition().tilt;
+        }
+        carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
+    }
+
+    private boolean carUpright = true;
+    private void styleCar() {
+        if (style == null) return;
+        for (String id : new String[]{ "mapbox-location-foreground-layer", "mapbox-location-background-layer" }) {
+            Layer l = style.getLayer(id); if (!(l instanceof com.mapbox.mapboxsdk.style.layers.SymbolLayer)) continue;
+            if (carUpright) l.setProperties(com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconPitchAlignment("viewport"),
+                    com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconRotationAlignment("viewport"),
+                    com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconRotate(0f));
+            else l.setProperties(com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconPitchAlignment("map"),
+                    com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconRotationAlignment("map"),
+                    com.mapbox.mapboxsdk.style.layers.PropertyFactory.iconRotate(com.mapbox.mapboxsdk.style.expressions.Expression.get("mapbox-property-gps-bearing")));
+        }
+    }
+
+    private void applyTracking() {
+        try {
+            if (trackOn) {
+                lc.setCameraMode(com.mapbox.mapboxsdk.location.modes.CameraMode.TRACKING_GPS);
+                lc.zoomWhileTracking(trackZoom, 600); lc.tiltWhileTracking(Math.min(60, trackTilt), 600);
+                lc.paddingWhileTracking(new double[]{ pad[0], pad[1], pad[2], pad[3] }, 300);
+            } else lc.setCameraMode(com.mapbox.mapboxsdk.location.modes.CameraMode.NONE);
+        } catch (Throwable e) { MainActivity.logStatic("native tracking: " + e); }
+    }
+    private Bitmap fallbackCar() {                  // a simple car arrow until the page sends the 3D car picture
+        int n = Math.round(48 * density); Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b); android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Path a = new android.graphics.Path(); a.moveTo(n / 2f, n * .08f); a.lineTo(n * .85f, n * .9f); a.lineTo(n / 2f, n * .7f); a.lineTo(n * .15f, n * .9f); a.close();
+        p.setColor(0xff1f4fb8); c.drawPath(a, p); p.setStyle(android.graphics.Paint.Style.STROKE); p.setStrokeWidth(3 * density); p.setColor(0xffffffff); c.drawPath(a, p);
+        return b;
     }
 
     // ---------------------------------------------------------------- lifecycle

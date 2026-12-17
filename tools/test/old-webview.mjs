@@ -64,9 +64,9 @@ async function run(name, blockMain, native = false) {
     await p.screenshot({ path: path.join(HERE, `old-webview-${native ? 'native' : blockMain ? 'blocked' : 'normal'}.png`) });
     if (native) {                                             // the page must have handed the map to the "native" side
       const nv = await p.evaluate(() => ({ html: document.documentElement.classList.contains('nativemap'), layers: window.__fakeNative?.getStyle()?.layers?.length || 0,
-        route: !!window.__fakeNative?.getSource('route-left'), car: getComputedStyle(document.getElementById('nmCar')).display !== 'none' && window.__xCar === 'ready' }));
+        route: !!window.__fakeNative?.getSource('route-left'), car: window.__xCar === 'ready' && !!window.__fakeNative?.hasImage('xa-car') && !!window.__fakeNative?.getLayer('sim-car') }));
       if (!nv.html || nv.layers < 20 || !nv.route) { console.error(`✕ [${name}] native map did not get the style / route`, JSON.stringify(nv)); bad = true; }
-      if (!nv.car) { console.error(`✕ [${name}] 3D car not drawn over the native map`); bad = true; }
+      if (!nv.car) { console.error(`✕ [${name}] car not drawn by the native map`); bad = true; }
     }
     // blocked server: its failures are expected; nothing else may fail
     const errs = [...new Set([...st.errs, ...pageErrors])].filter(e => !(blockMain && /Failed to fetch|AJAXError|openfreemap|timed out/i.test(e)));

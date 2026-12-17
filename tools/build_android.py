@@ -58,6 +58,14 @@ def copy_assets(html):
         shutil.copy(os.path.join(ROOT, 'brand', f), os.path.join(OUT, 'brand'))
 
 
+def make_car_icons():
+    """car pictures for the native map (the page cannot use WebGL next to it); remade when the model is newer"""
+    out = os.path.join(ROOT, 'models', 'car-chase-night.png')
+    model = [os.path.join(ROOT, 'models', f) for f in os.listdir(os.path.join(ROOT, 'models')) if f.endswith('.glb')]
+    if not os.path.exists(out) or any(os.path.getmtime(m) > os.path.getmtime(out) for m in model):
+        subprocess.run(['node', os.path.join(ROOT, 'tools', 'make_car_icons.mjs')], check=True, cwd=os.path.join(ROOT, 'tools'))
+
+
 def copy_offline_map():
     """The offline Iran map is downloaded by the app from xacube.ir/xanav/map (tools/publish_iran_map.sh), not packed
     into the APK (it is hundreds of MB). XANAV_BUNDLE_MAP=1 packs it in anyway, for a unit with no internet at all."""
@@ -83,6 +91,7 @@ def gradle(task='assembleRelease'):
 
 
 if __name__ == '__main__':
+    make_car_icons()
     html = bundle()
     copy_assets(html)
     copy_offline_map()

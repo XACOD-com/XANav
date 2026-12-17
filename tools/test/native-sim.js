@@ -31,6 +31,14 @@
     addImage: function (n, b64, pr) { var im = new Image(); im.onload = function () { imgs[n] = [im, pr]; run(function () { if (styled) addImgs(); }); }; im.src = 'data:image/png;base64,' + b64; },
     jumpTo: function (lng, lat, z, b, p) { run(function () { m.jumpTo({ center: [lng, lat], zoom: z, bearing: b, pitch: Math.min(60, p) }); }); },
     follow: function (lng, lat, z, b, p, ms) { run(function () { m.easeTo({ center: [lng, lat], zoom: z, bearing: b, pitch: Math.min(60, p), duration: ms, easing: function (t) { return t; } }); }); },
+    location: function (lng, lat, b) { run(function () {
+      if (!m.getSource('sim-car')) { m.addSource('sim-car', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        m.addLayer({ id: 'sim-car', type: 'symbol', source: 'sim-car', layout: { 'icon-image': 'xa-car', 'icon-rotate': ['get', 'b'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true } }); }
+      m.getSource('sim-car').setData({ type: 'Feature', properties: { b: b }, geometry: { type: 'Point', coordinates: [lng, lat] } });
+      if (window.__simTrack) m.easeTo({ center: [lng, lat], bearing: b, duration: 200, easing: function (t) { return t; } });
+    }); },
+    carView: function () {},
+    track: function (on, z, tilt) { window.__simTrack = on; run(function () { if (on) m.easeTo({ zoom: z, pitch: Math.min(60, tilt), duration: 300 }); }); },
     setPadding: function (l, t, r, b) { run(function () { m.setPadding({ left: l, top: t, right: r, bottom: b }); }); },
     camera: function () { if (!m) return '{}'; var c = m.getCenter(); return JSON.stringify({ lng: c.lng, lat: c.lat, zoom: m.getZoom(), bearing: m.getBearing(), pitch: m.getPitch() }); },
     project: function (j) { if (!m) return '[]'; return JSON.stringify(JSON.parse(j).map(function (p) { var s = m.project(p); return [s.x, s.y]; })); },

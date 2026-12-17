@@ -12,7 +12,12 @@ import android.service.notification.StatusBarNotification;
 public class MediaListener extends NotificationListenerService {
     static volatile MediaListener live;
 
-    @Override public void onListenerConnected() { live = this; }
+    @Override public void onListenerConnected() {
+        live = this;
+        MainActivity.logStatic("music listener awake");
+        try { for (StatusBarNotification n : getActiveNotifications()) MainActivity.mediaNotification(n, false); }   // songs already playing
+        catch (Exception ignored) { }
+    }
     @Override public void onListenerDisconnected() { if (live == this) live = null; }
 
     @Override public void onNotificationPosted(StatusBarNotification sbn) { Diag.onNotification("posted", describe(sbn)); MainActivity.mediaNotification(sbn, false); }

@@ -255,8 +255,9 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- GPS (head unit chip)
     private void askLocationPermission() {
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+        if (Build.VERSION.SDK_INT >= 23 && (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)) {   // + music library: song names
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_LOCATION);
         }
     }
 
@@ -313,9 +314,22 @@ public class MainActivity extends Activity {
         return flat != null && flat.contains(getPackageName());
     }
 
+    private static String firstText(String... v) { for (String x : v) if (x != null && !x.trim().isEmpty()) return x.trim(); return null; }
+
     private void startMedia() {
         if (Build.VERSION.SDK_INT < 21) return;
         if (!mediaAccessGranted()) { js("window.setNowPlaying&&setNowPlaying({})"); askMediaAccessOnce(); return; }
+        // Android sometimes leaves an allowed listener asleep (after an update): wake it so player notifications reach us
+        if (MediaListener.live == null) ui.postDelayed(() -> {
+            if (MediaListener.live != null) return;
+            try {                                                  // turning the listener off and on makes Android connect it again
+                ComponentName c = new ComponentName(this, MediaListener.class); PackageManager pm = getPackageManager();
+                pm.setComponentEnabledSetting(c, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
+                pm.setComponentEnabledSetting(c, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
+                if (Build.VERSION.SDK_INT >= 24) android.service.notification.NotificationListenerService.requestRebind(c);
+                log("music listener: asked Android to connect it");
+            } catch (Exception e) { log("music listener rebind: " + e); }
+        }, 3000);
         try {
             msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
             ComponentName me = new ComponentName(this, MediaListener.class);
@@ -459,15 +473,63 @@ public class MainActivity extends Activity {
                     || pkg.matches("(?i).*(music|player|audio|bt|bluetooth|a2dp|radio|spotify|podcast).*");
             if (!music) return;
             if (removed) { if (fbVia != null && fbVia.endsWith(pkg)) { fbTitle = null; pushMedia(); } return; }
+            if (readPlayerNotification(sbn)) pushMedia();
+        } catch (Exception e) { log("music notification: " + e); }
+    }
+
+    /** song title/artist from a player's notification (standard fields, or the texts of its own layout) */
+    private boolean readPlayerNotification(android.service.notification.StatusBarNotification sbn) {
+        try {
+            android.os.Bundle x = sbn.getNotification().extras; String pkg = sbn.getPackageName();
             CharSequence t = x.getCharSequence(android.app.Notification.EXTRA_TITLE), s2 = x.getCharSequence(android.app.Notification.EXTRA_TEXT);
-            if (t == null || t.length() == 0) return;
+            if (t == null || t.length() == 0) {                    // older players draw their own notification layout: read its text
+                java.util.List<String> texts = viewTexts(sbn);
+                if (texts.isEmpty()) return false;
+                t = texts.get(0); s2 = texts.size() > 1 ? texts.get(1) : null;
+            }
             // "Multimedia is running · Tap for more information…" is Android's notice for a running app, not a song
             String tt = t.toString(), ss = s2 == null ? "" : s2.toString();
-            if ("android".equals(pkg) || tt.endsWith(" is running") || ss.startsWith("Tap for more information") || ss.contains("is using battery")) return;
+            if ("android".equals(pkg) || tt.endsWith(" is running") || ss.startsWith("Tap for more information") || ss.contains("is using battery")) return false;
             fbTitle = t.toString(); fbArtist = s2 == null ? null : s2.toString(); fbPlaying = true;
+            String[] tag = songTags(fbTitle);                     // a file name / path: read the song's own title and artist
+            if (tag != null) { fbTitle = tag[0]; if (tag[1] != null && !"<unknown>".equals(tag[1])) fbArtist = tag[1]; else if (fbArtist != null && songTags(fbArtist) != null) fbArtist = null; }
             fbSource = sourceName(pkg, null); fbVia = "notification " + pkg; fbAt = System.currentTimeMillis();
-            pushMedia();
-        } catch (Exception e) { log("music notification: " + e); }
+            return true;
+        } catch (Exception e) { log("music notification: " + e); return false; }
+    }
+
+    /** "…/song.mp3" or "song.mp3" -> {title, artist} from the phone's music library (tags), else the name without extension */
+    private String[] songTags(String text) {
+        if (text == null || !text.matches("(?i).*\\.(mp3|m4a|aac|flac|wav|ogg|wma|amr|opus)$")) return null;
+        String name = text.substring(text.lastIndexOf('/') + 1);
+        try (android.database.Cursor c = getContentResolver().query(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                new String[]{ android.provider.MediaStore.Audio.Media.TITLE, android.provider.MediaStore.Audio.Media.ARTIST },
+                android.provider.MediaStore.Audio.Media.DATA + " LIKE ?", new String[]{ "%/" + name }, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return new String[]{ c.getString(0), c.getString(1) };
+        } catch (Exception e) { log("song tags: " + e); }
+        return new String[]{ name.replaceAll("\\.[^.]+$", "").replace('_', ' '), null };
+    }
+
+    /** texts shown in a notification's own layout (RemoteViews), top to bottom */
+    private java.util.List<String> viewTexts(android.service.notification.StatusBarNotification sbn) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            android.widget.RemoteViews rv = sbn.getNotification().bigContentView != null ? sbn.getNotification().bigContentView : sbn.getNotification().contentView;
+            if (rv == null) return out;
+            android.widget.FrameLayout host = new android.widget.FrameLayout(this);
+            android.view.View v = rv.apply(createPackageContext(sbn.getPackageName(), Context.CONTEXT_RESTRICTED), host);
+            collectTexts(v, out);
+        } catch (Throwable e) { log("music layout: " + e); }
+        return out;
+    }
+    private static void collectTexts(android.view.View v, java.util.List<String> out) {
+        if (v instanceof android.widget.TextView) {
+            CharSequence c = ((android.widget.TextView) v).getText();
+            if (c != null && c.toString().trim().length() > 0 && v.getVisibility() == android.view.View.VISIBLE) out.add(c.toString().trim());
+        } else if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectTexts(g.getChildAt(i), out);
+        }
     }
 
     private void pushFallback() {
@@ -497,9 +559,29 @@ public class MainActivity extends Activity {
     private void pushMedia() {
         try {
             MediaMetadata m = current == null ? null : current.getMetadata();
-            if (m == null || m.getString(MediaMetadata.METADATA_KEY_TITLE) == null) { pushFallback(); return; }
-            String title = m.getString(MediaMetadata.METADATA_KEY_TITLE);
-            String artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST);
+            String title = m == null ? null : firstText(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
+                    m.getDescription() == null || m.getDescription().getTitle() == null ? null : m.getDescription().getTitle().toString());
+            if (title == null && current != null && (fbTitle == null || fbVia == null || !fbVia.endsWith(current.getPackageName()))) {
+                MediaListener l = MediaListener.live;                // read the player's notification now (it may predate us)
+                if (l != null) try {
+                    for (android.service.notification.StatusBarNotification n : l.getActiveNotifications())
+                        if (n.getPackageName().equals(current.getPackageName())) { readPlayerNotification(n); break; }
+                } catch (Exception ignored) { }
+            }
+            if (title == null && current != null) {
+                // players that name the song only in their notification (many head-unit players): use that, from the same app
+                if (fbTitle != null && fbVia != null && fbVia.endsWith(current.getPackageName())) { pushFallback(); return; }
+                if (m == null && current.getPlaybackState() == null) { pushFallback(); return; }
+                PlaybackState ps = current.getPlaybackState();
+                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+                if (!playing) { pushFallback(); return; }
+                String app; try { app = getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(current.getPackageName(), 0)).toString(); } catch (Exception e) { app = "Music"; }
+                JSONObject o = new JSONObject(); o.put("title", "Playing in " + app); o.put("source", app);
+                js("window.setNowPlaying&&setNowPlaying(" + o + ");window.setMusicPlaying&&setMusicPlaying(true)");
+                return;
+            }
+            if (m == null || title == null) { pushFallback(); return; }
+            String artist = firstText(m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getDescription() == null || m.getDescription().getSubtitle() == null ? null : m.getDescription().getSubtitle().toString());
             if (artist == null) artist = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
             if (title == null || title.isEmpty()) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
             String source;

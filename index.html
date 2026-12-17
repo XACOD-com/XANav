@@ -851,7 +851,7 @@ function addLights(carGroup) {
   }
   const beam = add(LIGHT_TEX.beam, 4.2, 9); beam.material.opacity = 0.9;
   beam.rotation.x = -Math.PI / 2; beam.position.set(0, 0.05, frontZ - 4.5); carGroup.add(beam); set.beam.push(beam);
-  lightSets.push(set); applyLights();
+  lightSets.push(set); carGroup.userData.lights = set; applyLights();
   return carGroup;
 }
 function applyLights() {
@@ -924,7 +924,7 @@ class NativeMapProxy {
   addSource(id, spec) { this.style.sources[id] = spec; if (this.ready) this.push(); }
   removeSource(id) { delete this.style.sources[id]; if (this.ready) this.push(); }
   addLayer(l, before) {
-    if (l.type === 'custom') { carOverlay.start(); return; }       // the 3D car is drawn by carOverlay above the map
+    if (l.type === 'custom') { carIcon.make(); return; }            // the car is drawn by the native map (picture of the 3D model)
     const L = this.style.layers, i = before ? L.findIndex(x => x.id === before) : -1;
     if (i >= 0) L.splice(i, 0, l); else L.push(l);
     if (this.ready) this.push();
@@ -980,22 +980,35 @@ NativeMarker.all = new Set();
 const MarkerCls = NATIVE ? NativeMarker : maplibregl.Marker;
 // once per frame: one projection call for the car and all markers
 let lastFollow = 0;
+// native map: the map's own location layer draws the car and glides car + camera between our updates (60 fps, like Neshan)
+let lastTrack = '';
 function nativeFollow(now) {
-  if (now - lastFollow < 100) return; lastFollow = now;
-  const b = is3D ? shownBearing + VIEW_YAW : 0, c = map.cam;
-  c.center = car.pos.slice(); c.zoom = camZoom; c.bearing = b; c.pitch = camPitch; map.moved = false;
-  map.N.follow(car.pos[0], car.pos[1], camZoom, b, camPitch, 140);
+  if (now - lastFollow < 1000) return; lastFollow = now;   // once a second, aimed 1 s ahead: the map glides evenly between (no restarts = no shake)
+  const c = map.cam; c.center = car.pos.slice(); c.zoom = camZoom; c.bearing = car.bearing; c.pitch = camPitch; map.moved = false;
+  // camera settings only when they really change (re-sending them while they settle makes the camera stutter)
+  const zT = is3D ? ZOOM_3D : ZOOM_2D, z = backup.active ? Math.min(zT, 18.6) : zT, tilt = is3D ? 60 : 0;
+  const t = [follow, z, tilt].join();
+  if (t !== lastTrack) { lastTrack = t; map.N.track(follow, z, tilt); }
+  const v = nav.sim ? simSpeed / 3.6 * mult : (gps.speed || 0);           // m/s
+  let p = car.pos, br = car.bearing;
+  if (v > 0.5) {
+    if (nav.mode === 'nav' && nav.route) {                                // along the route itself: corners stay on the road
+      const d = (nav.sim ? nav.traveled : (gps.along ?? nav.traveled)) + v * 1.0, pt = pointAt(Math.min(nav.route.total, d + 0.01));
+      p = pt.pos; br = pt.bearing;
+    } else { p = offsetPos(car.pos, car.bearing, v * 1.0); }
+  }
+  map.N.location(p[0], p[1], br, v);
 }
 function nativeFrame() {
   if (!NATIVE || !map.ready) return;
-  if (follow && !NativeMarker.all.size) {                       // the car sits on the camera centre: no projection, no per-frame work
+  if (!NativeMarker.all.size) return;                          // the car is a native icon: nothing to place per frame
+  if (false) {
     const w = $('mapWrap'), top = Math.round(w.clientHeight * 0.66);
     carOverlay.draw([w.clientWidth / 2, (top + w.clientHeight) / 2]);
     return;
   }
   const ms = [...NativeMarker.all], pts = map.projectMany([car.pos, ...ms.map(m => m.ll)]);
   if (!pts.length) return;
-  carOverlay.draw(pts[0]);
   ms.forEach((m, i) => {
     const p = pts[i + 1]; if (!p) return;
     const w = m.el.offsetWidth, h = m.el.offsetHeight, ay = m.anchor === 'bottom' ? h : h / 2;
@@ -1025,7 +1038,7 @@ map = NATIVE ? new NativeMapProxy({ style: STYLE_URL, center: FALLBACK, zoom: ZO
   center: FALLBACK, zoom: ZOOM_3D, pitch: 60, maxPitch: 70, attributionControl: false,
 });
 window.xanavMap = map;                          // for tests
-const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * 0.66), bottom: 0, left: 0, right: 0 });
+const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * (NATIVE ? 0.42 : 0.66)), bottom: 0, left: 0, right: 0 });
 
 const car = { pos: FALLBACK.slice(), bearing: 0 };
 const carLayer = {
@@ -1075,6 +1088,49 @@ const carLayer = {
 };
 
 
+// the car as the native map's location icon: the 3D model rendered once from straight above (top-down), at night with lights
+const carIcon = {
+  made: '', make() {
+    const key = night + (is3D ? '-3d' : '-top');
+    if (this.made === key) return;
+    // WebGL is not available next to the native map on many units: use the pictures made at build time (tools/make_car_icons.mjs)
+    map.N.carView?.(is3D);                                       // 3D: upright picture facing the screen; 2D: flat top view
+    fetch(`models/car-${is3D ? 'chase' : 'top'}-${night ? 'night' : 'day'}.png`).then(r => r.ok ? r.arrayBuffer() : null).then(buf => {
+      if (!buf) throw new Error('no car picture');
+      let bin = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+      map.N.addImage('xa-car', btoa(bin), 2); this.made = key;
+      window.__xCar = 'ready'; window.ld?.('car', 'ok', '3D car', 'ready'); ready.car = true; maybeReveal();
+    }).catch(() => this.render(key, is3D ? 'chase' : 'top'));
+  },
+  render(key, view = 'chase') {                                 // fallback (and how the pictures are made): draw the 3D model
+    loadCarModel().then(async model => {
+      try {
+        let png;
+        if (model) {
+          const S = 300, cv = document.createElement('canvas'); cv.width = cv.height = S;
+          const r = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: true, preserveDrawingBuffer: true });
+          r.setClearColor(0x000000, 0);
+          const sc = new THREE.Scene(); sc.add(new THREE.AmbientLight(0xffffff, 1.3));
+          const sun = new THREE.DirectionalLight(0xffffff, 1.8); sun.position.set(20, 80, 30); sc.add(sun);
+          const c = addLights(await addPlates(addWheels(normalizeModel(model.clone ? model.clone(true) : model))));
+          sc.add(shadowPlane(0.22)); sc.add(c); applyLights();
+          (c.userData.lights?.beam || []).forEach(m => { m.visible = false; });   // no light cone in the icon
+          const half = CAR_LENGTH_M * 0.54, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 200);
+          if (view === 'chase') {                  // as the 3D navigation camera sees it: from behind, 60° tilt (car stands upright)
+            const t = 60 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
+          } else { cam.position.set(0, 60, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0); }   // top view: car front (-Z) = top
+          r.render(sc, cam); png = cv.toDataURL('image/png').split(',')[1]; r.dispose();
+        }
+        if (png && map.N) { map.N.addImage('xa-car', png, 2); this.made = key; }
+        window.__carPng = png;
+        window.__xCar = model ? 'ready' : 'model failed';
+        window.ld?.('car', model ? 'ok' : 'bad', '3D car', model ? 'ready' : 'could not load the model');
+      } catch (e) { window.__xShowErr?.('car picture: ' + (e?.message || e)); }
+      ready.car = true; maybeReveal();
+    });
+  },
+};
+window.__carIcon = carIcon;   // tools/make_car_icons.mjs
 // what changes the car's look besides its angle: lights, turn signal blink, the model arriving
 const lightsKey = () => [night, signalOn, signal, carOverlay.group ? carOverlay.group.children.length : 0].join('|');
 // the 3D car above the native map: its own small three.js canvas, placed on the car's spot every frame
@@ -1167,6 +1223,10 @@ function nightColour(l) {
 }
 function tuneStyle() {
   for (const l of map.getStyle().layers) {
+    // native map on a weak unit: skip what costs the most to draw (3D buildings, striped / patterned areas) — smooth first
+    if (NATIVE && (l.type === 'fill-extrusion' || l.paint?.['fill-pattern'] || l.paint?.['line-pattern'] || l.paint?.['fill-extrusion-pattern'])) {
+      map.setLayoutProperty(l.id, 'visibility', 'none'); continue;
+    }
     if (l.type === 'symbol' && /shield/.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
     if (l.id === 'natural_earth') { if (night) map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
     if (l.type === 'line' && l['source-layer'] === 'transportation' && /^(road|bridge|tunnel)_/.test(l.id) && !/rail|hatching/.test(l.id)) {
@@ -1221,7 +1281,7 @@ function updateArrows(now) {                      // chevrons flowing forward ju
   }
   src.setData({ type: 'FeatureCollection', features: feats });
 }
-const lineFC = coords => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } });
+const lineFC = coords => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords.length > 1 ? coords : [[0, 0], [0, 0]] } });   // native map: needs properties and 2+ points
 function addOverlays() {
   const before = map.getLayer('building-3d') ? 'building-3d' : undefined;
   const width = (a, b) => realWidth(b === 26 ? 4.8 : 3.4);   // route ribbon ≈ one lane wide
@@ -1341,8 +1401,12 @@ async function prefetchRoute(route) {
     if (pct === shown || nav.route !== route) return; shown = pct;
     $('hint').textContent = `⬇ Saving map for this route ${pct}% (${doneN}/${urls.length})`; $('hint').style.display = 'block';
   };
-  const worker = async () => { while (i < urls.length) { const u = urls[i++]; try { const r = await fetch(u); if (r.ok) ok++; } catch {} doneN++; show(); } };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  // like a game: what is on screen first — the rest of the route is saved only while the car stands still, one piece at a time
+  const moving = () => nav.sim ? simSpeed > 3 : (gps.speed || 0) > 1;
+  const worker = async () => { while (i < urls.length && nav.route === route) {
+    if (moving()) { await new Promise(r => setTimeout(r, 2000)); continue; }
+    const u = urls[i++]; try { const r = await fetch(u); if (r.ok) ok++; } catch {} doneN++; show(); } };
+  await Promise.all(NATIVE ? [worker()] : [worker(), worker(), worker(), worker()]);
   if (nav.route === route) { $('hint').textContent = ok ? `✓ Map for this route saved offline (${ok}/${urls.length})` : '✕ Could not save the map for this route'; $('hint').style.display = 'block';
     setTimeout(() => { if (nav.mode === 'nav') $('hint').style.display = 'none'; }, 3500); }
 }
@@ -1679,7 +1743,7 @@ function applyLite() {
 try { perf.level = Math.min(2, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
 let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
 let simSpeed = 0, last = performance.now(), lastLine = 0;
-function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); }
+function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); if (NATIVE) { lastTrack = ''; } }
 
 function tick(now) {
   if (perf.level >= 2 && now - perf.lastDraw < 30) { requestAnimationFrame(tick); return; }   // steady 30 fps
@@ -1725,7 +1789,7 @@ function tick(now) {
   // backup picture maps stop at zoom 19: going closer only stretches them blurry, so stay where they are sharp
   const zWant = is3D ? ZOOM_3D : ZOOM_2D, zMax = backup.active ? Math.min(zWant, 18.6) : zWant;
   camZoom += (zMax - camZoom) * k2;
-  if (follow && NATIVE) nativeFollow(now);                  // the native map glides the camera itself, 60 fps, between our updates
+  if (NATIVE) nativeFollow(now);                  // the native map glides the camera itself, 60 fps, between our updates
   else if (follow) map.jumpTo({ center: car.pos, bearing: is3D ? shownBearing + VIEW_YAW : 0, pitch: camPitch, zoom: camZoom });
   else map.triggerRepaint();
   nativeFrame();
@@ -1756,7 +1820,7 @@ function updateNavUI(now) {
   $('remDist').textContent = (left / 1000).toFixed(1);
   $('remTime').textContent = Math.ceil(secLeft / 60);
   $('etaVal').textContent = new Date(Date.now() + secLeft * 1000).toTimeString().slice(0, 5);
-  if (now - lastLine > 400) {
+  if (now - lastLine > (NATIVE ? 3000 : 400)) {          // native map: rebuilding the line often is too heavy
     lastLine = now;
     const p = pointAt(nav.traveled + 0.01);
     map.getSource('route-left')?.setData(remainingRouteFC());
@@ -2161,11 +2225,11 @@ map.on('click', e => {
   if (picking) { savePlace(picking, pos); }
   startRoute(pos, { sim: false });
 });
-map.on('dragstart', () => { follow = false; $('recenter').style.display = 'flex'; });
+map.on('dragstart', () => { follow = false; $('recenter').style.display = 'flex'; if (NATIVE) { lastTrack = ''; map.N.track(false, camZoom, camPitch); } });
 $('recenter').onclick = goFollow;
 $('locBtn').onclick = () => { if (!nav.sim && gps.pos) car.pos = gps.pos.slice(); goFollow(); };
 $('endBtn').onclick = endRoute;
-$('view3d').onclick = () => { is3D = !is3D; $('view3d').textContent = is3D ? '3D' : '2D'; };
+$('view3d').onclick = () => { is3D = !is3D; $('view3d').textContent = is3D ? '3D' : '2D'; if (NATIVE) carIcon.make(); };
 function setSimButton() { $('simBtn').classList.toggle('on', nav.sim); }
 $('simBtn').onclick = () => {
   if (nav.sim) return endRoute();
