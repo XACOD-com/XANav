@@ -77,6 +77,11 @@
   #map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
   #nmLayer { display: none; position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; }
   .nativemap #nmLayer { display: block; }
+  /* far end of the road fades into the sky colour, like Tesla: hides the low-detail horizon */
+  #horizon { display: none; position: absolute; left: 0; right: 0; top: 0; height: 30%; pointer-events: none;
+    background: linear-gradient(to bottom, #e9edf2 0%, rgba(233,237,242,.85) 35%, rgba(233,237,242,0) 100%); }
+  body.night #horizon { background: linear-gradient(to bottom, #0f1217 0%, rgba(15,18,23,.85) 35%, rgba(15,18,23,0) 100%); }
+  .nativemap.view3d #horizon { display: block; }
   #nmCar { position: absolute; left: 0; top: 0; }
   html.nativemap, .nativemap body, .nativemap #app, .nativemap #mapWrap, .nativemap #map { background: transparent !important; }
 
@@ -294,6 +299,7 @@
   <section id="mapWrap">
     <div id="map"></div>
     <div id="nmLayer"><canvas id="nmCar"></canvas></div>
+    <div id="horizon"></div>
     <div id="mapNote"></div>
     <div id="credit" title="Map credits"><b>XANav</b> by XACOD · © OpenStreetMap<span id="creditMore"> · OpenMapTiles · OpenFreeMap</span></div>
     <div id="speedCard">
@@ -986,7 +992,7 @@ function nativeFollow(now) {
   if (now - lastFollow < 1000) return; lastFollow = now;   // once a second, aimed 1 s ahead: the map glides evenly between (no restarts = no shake)
   const c = map.cam; c.center = car.pos.slice(); c.zoom = camZoom; c.bearing = car.bearing; c.pitch = camPitch; map.moved = false;
   // camera settings only when they really change (re-sending them while they settle makes the camera stutter)
-  const zT = is3D ? ZOOM_3D : ZOOM_2D, z = backup.active ? Math.min(zT, 18.6) : zT, tilt = is3D ? 60 : 0;
+  const zT = is3D ? ZOOM_3D : ZOOM_2D, z = backup.active ? Math.min(zT, 18.6) : zT, tilt = is3D ? NATIVE_TILT : 0;
   const t = [follow, z, tilt].join();
   if (t !== lastTrack) { lastTrack = t; map.N.track(follow, z, tilt); }
   const v = nav.sim ? simSpeed / 3.6 * mult : (gps.speed || 0);           // m/s
@@ -1117,7 +1123,7 @@ const carIcon = {
           (c.userData.lights?.beam || []).forEach(m => { m.visible = false; });   // no light cone in the icon
           const half = CAR_LENGTH_M * 0.54, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 200);
           if (view === 'chase') {                  // as the 3D navigation camera sees it: from behind, 60° tilt (car stands upright)
-            const t = 60 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
+            const t = 48 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
           } else { cam.position.set(0, 60, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0); }   // top view: car front (-Z) = top
           r.render(sc, cam); png = cv.toDataURL('image/png').split(',')[1]; r.dispose();
         }
@@ -1221,8 +1227,12 @@ function nightColour(l) {
   }
   return null;
 }
+// Tesla-like native map: less tilt (less far-away map to draw), calm map with only what a driver needs
+const NATIVE_TILT = 48;
+const CALM_HIDE = /^(poi_r7|poi_r1|poi_transit|airport|waterway_line_label|water_name_line_label|label_other|label_village|label_state|label_country_\d|road_one_way_arrow.*|highway-name-path|building$)$/;
 function tuneStyle() {
   for (const l of map.getStyle().layers) {
+    if (NATIVE && CALM_HIDE.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
     // native map on a weak unit: skip what costs the most to draw (3D buildings, striped / patterned areas) — smooth first
     if (NATIVE && (l.type === 'fill-extrusion' || l.paint?.['fill-pattern'] || l.paint?.['line-pattern'] || l.paint?.['fill-extrusion-pattern'])) {
       map.setLayoutProperty(l.id, 'visibility', 'none'); continue;
@@ -1785,7 +1795,7 @@ function tick(now) {
   shownBearing += angDiff(shownBearing, car.bearing) * Math.min(1, dt * 2.5);
 
   const k2 = Math.min(1, dt * 4);
-  camPitch += ((is3D ? 60 : 0) - camPitch) * k2;
+  camPitch += ((is3D ? (NATIVE ? NATIVE_TILT : 60) : 0) - camPitch) * k2;
   // backup picture maps stop at zoom 19: going closer only stretches them blurry, so stay where they are sharp
   const zWant = is3D ? ZOOM_3D : ZOOM_2D, zMax = backup.active ? Math.min(zWant, 18.6) : zWant;
   camZoom += (zMax - camZoom) * k2;
@@ -2229,7 +2239,8 @@ map.on('dragstart', () => { follow = false; $('recenter').style.display = 'flex'
 $('recenter').onclick = goFollow;
 $('locBtn').onclick = () => { if (!nav.sim && gps.pos) car.pos = gps.pos.slice(); goFollow(); };
 $('endBtn').onclick = endRoute;
-$('view3d').onclick = () => { is3D = !is3D; $('view3d').textContent = is3D ? '3D' : '2D'; if (NATIVE) carIcon.make(); };
+$('view3d').onclick = () => { is3D = !is3D; $('view3d').textContent = is3D ? '3D' : '2D'; document.documentElement.classList.toggle('view3d', is3D); if (NATIVE) carIcon.make(); };
+document.documentElement.classList.toggle('view3d', is3D);
 function setSimButton() { $('simBtn').classList.toggle('on', nav.sim); }
 $('simBtn').onclick = () => {
   if (nav.sim) return endRoute();
