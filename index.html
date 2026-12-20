@@ -1243,6 +1243,31 @@ const carIcon = {
   },
 };
 window.__carIcon = carIcon;   // tools/make_car_icons.mjs
+// build tool: where the four wheels sit (same method as the web car) for the native rolling / steering wheels
+window.__exportWheels = async () => {
+  const model = await loadCarModel(); if (!model) return null;
+  const c = addWheels(normalizeModel(model.clone(true)));
+  return { r: WHEEL_R, w: WHEEL_W, wheels: c.userData.wheels.map(w => ({ x: w.steer.position.x, y: w.steer.position.y, z: w.steer.position.z, front: w.front })) };
+};
+// build tool: the original model's vertices with their texture coordinates (for a light textured copy)
+window.__exportCarUV = async () => {
+  const model = await loadCarModel(); if (!model) return null;
+  const root = normalizeModel(model.clone(true)); root.updateMatrixWorld(true);
+  const P = [], A = [], I = []; const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry, pos = g.attributes.position, nrm = g.attributes.normal, uv = g.attributes.uv, idx = g.index, base = P.length / 3;
+    nm.getNormalMatrix(o.matrixWorld);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld); P.push(v.x, v.y, v.z);
+      if (nrm) n.fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize(); else n.set(0, 1, 0);
+      A.push(n.x, n.y, n.z, uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0, pos.getY(i));
+    }
+    const cnt = idx ? idx.count : pos.count; for (let k = 0; k < cnt; k++) I.push(base + (idx ? idx.getX(k) : k));
+  });
+  const enc = arr => { const u8 = new Uint8Array(arr.buffer); let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
+  return { p: enc(new Float32Array(P)), a: enc(new Float32Array(A)), i: enc(new Uint32Array(I)) };
+};
 // build tool: the ORIGINAL car model exactly (every triangle, its texture, its normals) for the app's native 3D car
 window.__exportCarFull = async () => {
   const model = await loadCarModel(); if (!model) return null;
@@ -1507,8 +1532,11 @@ function applyRoadMode() {
   const mode = nav.mode === 'nav' && nav.route ? 'route' : 'main';
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
-    const show = mode === 'main' && MAIN_ROAD.test(l.id);
+    // navigating: the roads around you stay (softer), so crossings and turns are visible; otherwise main roads only
+    const show = mode === 'route' || MAIN_ROAD.test(l.id);
     map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
+    if (l.type === 'line') map.setPaintProperty(l.id, 'line-opacity', mode === 'route' ? 0.55 : 1);
+    if (l.type === 'symbol') map.setPaintProperty(l.id, 'text-opacity', mode === 'route' ? 0.6 : 1);
   }
   roadMode = mode;
 }

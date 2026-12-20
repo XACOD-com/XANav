@@ -427,6 +427,15 @@ class NativeMap {
             if (dx * dx + dy * dy > 0.0004) p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
             else if (!Double.isNaN(carH)) p[2] = carH;
         }
+        if (lastP != null && dt > 0) {                                  // wheels: roll with the distance moved, steer with the turn rate
+            double kx = Math.cos(Math.toRadians(p[1])) * 111320, mx = (p[0] - lastP[0]) * kx, my = (p[1] - lastP[1]) * 110540;
+            double moved = Math.sqrt(mx * mx + my * my), speed = moved / dt;
+            wheelSpin -= moved / 0.368; if (wheelSpin < -1e4) wheelSpin %= 2 * Math.PI;
+            double yaw = Double.isNaN(carH) ? 0 : Math.toRadians((((p[2] - carH) % 360) + 540) % 360 - 180) / Math.max(dt, 1e-3);
+            double want = speed > 0.8 ? Math.max(-0.55, Math.min(0.55, Math.atan(2.6 * yaw / speed))) : wheelSteer;
+            wheelSteer += (want - wheelSteer) * Math.min(1, dt * 6);
+            if (gl != null) gl.wheelsState((float) wheelSpin, (float) -wheelSteer);
+        }
         lastP = new double[]{ p[0], p[1] };
         double dh = ((p[2] - (Double.isNaN(carH) ? p[2] : carH)) % 360 + 540) % 360 - 180;
         carH = Double.isNaN(carH) ? p[2] : (carH + dh * (1 - Math.exp(-dt * 7)) + 360) % 360;   // turns like a car, not in steps
@@ -466,7 +475,7 @@ class NativeMap {
         }
         carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
     }
-    private double[] lastP; private double carH = Double.NaN;
+    private double[] lastP; private double carH = Double.NaN, wheelSpin, wheelSteer;
     private CarGL gl;
 
     private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;

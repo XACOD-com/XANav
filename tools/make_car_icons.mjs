@@ -68,4 +68,31 @@ try {
     fs.writeFileSync(path.join(ROOT, 'models', 'car-shell.mesh'), buf);
     console.log('car-shell.mesh', I.length / 3, 'triangles');
   }
+  {
+    const p = await b.newPage();
+    await p.goto(`http://127.0.0.1:${server.address().port}/index.html?day&flatcar`);
+    await p.waitForFunction(() => window.__exportWheels, { timeout: 60000 });
+    const w = await p.evaluate(() => window.__exportWheels()); await p.close();
+    fs.writeFileSync(path.join(ROOT, 'models', 'car-wheels.json'), JSON.stringify(w));
+    console.log('car-wheels.json', w.wheels.length, 'wheels');
+  }
+  {                                                             // light copy WITH texture (the main car): same look, ~10x fewer triangles
+    const { MeshoptSimplifier } = await import('meshoptimizer'); await MeshoptSimplifier.ready;
+    const p = await b.newPage();
+    await p.goto(`http://127.0.0.1:${server.address().port}/index.html?day&flatcar`);
+    await p.waitForFunction(() => window.__exportCarUV, { timeout: 60000 });
+    const r = await p.evaluate(() => window.__exportCarUV()); await p.close();
+    const P = new Float32Array(Buffer.from(r.p, 'base64').buffer.slice(0)), A = new Float32Array(Buffer.from(r.a, 'base64').buffer.slice(0));
+    const I0 = new Uint32Array(Buffer.from(r.i, 'base64').buffer.slice(0));
+    const target = Number(process.env.CAR_TRIS || 12000);
+    // positions + uv as attributes, so the texture stays put where triangles merge
+    const attr = new Float32Array(P.length / 3 * 2); for (let i = 0; i < attr.length / 2; i++) { attr[i * 2] = A[i * 6 + 3]; attr[i * 2 + 1] = A[i * 6 + 4]; }
+    MeshoptSimplifier.useExperimentalFeatures = true;
+    const [I1] = MeshoptSimplifier.simplifyWithAttributes(I0, P, 3, attr, 2, [0.5, 0.5], null, target * 3, 1.0, []);
+    const out = Buffer.alloc(8 + I1.length * 36); out.writeInt32LE(I1.length, 0); out.writeInt32LE(0, 4);
+    I1.forEach((vi, k) => { const o = 8 + k * 36;
+      [P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2], A[vi * 6], A[vi * 6 + 1], A[vi * 6 + 2], A[vi * 6 + 3], A[vi * 6 + 4], A[vi * 6 + 5]].forEach((x, j) => out.writeFloatLE(x, o + j * 4)); });
+    fs.writeFileSync(path.join(ROOT, 'models', 'car-light.mesh'), out);
+    console.log('car-light.mesh', I1.length / 3, 'triangles with texture');
+  }
 } finally { await b.close(); server.close(); }
