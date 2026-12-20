@@ -349,7 +349,16 @@
   .mBtn svg { width: 3vh; height: 3vh; }
   .mBtn.main { width: 7.4vh; height: 7.4vh; }
   .mBtn.main svg { width: 3.6vh; height: 3.6vh; }
-  #signals { bottom: 15vh; z-index: 5; }                   /* turn signals above the bottom bar */
+  #signals { bottom: 15vh; z-index: 5; }
+  #places { position: absolute; right: 12vh; top: 30vh; display: none; flex-direction: column; background: var(--card); border-radius: 2.6vh;
+    box-shadow: var(--shadow); padding: 1vh; z-index: 5; min-width: 34vh; }
+  #places.open { display: flex; }
+  .pl { display: flex; align-items: center; padding: 1.2vh 1.4vh; border-radius: 1.8vh; font-size: 2.6vh; font-weight: 600; cursor: pointer; }
+  .pl:active { background: var(--line); }
+  .pl i { width: 5.4vh; height: 5.4vh; border-radius: 50%; background: var(--accent); color: #fff; font-style: normal; font-weight: 800;
+    display: flex; align-items: center; justify-content: center; margin-right: 1.6vh; font-size: 2.6vh; flex: none; }
+  .pl.add i { background: var(--line); color: var(--text); }
+  .pl small { display: block; font-size: 1.9vh; color: var(--muted); font-weight: 500; }                   /* turn signals above the bottom bar */
   #update { bottom: 14vh; }
   #mapdl { bottom: 25vh; }
   #credit { bottom: 14vh; }
@@ -407,6 +416,7 @@
     <div id="limit" title="Speed limit"><span id="limitVal">–</span></div>
     <div id="update"><i id="updBar"><b></b></i><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
     <div id="mapdl"><i id="mapBar"><b></b></i><span id="mapText">Offline Iran map</span><button id="mapBtn">Download</button><button id="mapLater" title="Later">✕</button></div>
+    <div id="places"></div>
     <div id="hint">🔍  Navigate</div>
     <div id="searchPanel">
       <div id="searchBar">
@@ -430,6 +440,7 @@
       <button class="round place" id="workBtn" title="Office — ولیعصر، کوچه کوزه‌گر">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>
       </button>
+      <button class="round" id="moreBtn" title="More places"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="round" id="recenter" title="Back to my car">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M12 2 20 21 12 17 4 21z"/></svg>
       </button>
@@ -1532,11 +1543,9 @@ function applyRoadMode() {
   const mode = nav.mode === 'nav' && nav.route ? 'route' : 'main';
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
-    // navigating: the roads around you stay (softer), so crossings and turns are visible; otherwise main roads only
-    const show = mode === 'route' || MAIN_ROAD.test(l.id);
+    // navigating: only the route's road (+ short pieces of the crossing roads at the next turns); otherwise main roads
+    const show = mode === 'main' && MAIN_ROAD.test(l.id);
     map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
-    if (l.type === 'line') map.setPaintProperty(l.id, 'line-opacity', mode === 'route' ? 0.55 : 1);
-    if (l.type === 'symbol') map.setPaintProperty(l.id, 'text-opacity', mode === 'route' ? 0.6 : 1);
   }
   roadMode = mode;
 }
@@ -1597,7 +1606,7 @@ function streetTraffic(name) {
   return 'light';
 }
 // Tesla: only a short blue stretch ahead of the car, fading out at its end
-const AHEAD_SOLID = 18, AHEAD_FADE = 42, FADE_STEPS = 10;   // just a few car lengths, like Tesla
+const AHEAD_SOLID = 40, AHEAD_FADE = 70, FADE_STEPS = 10;   // just a few car lengths, like Tesla
 function aheadFC() {
   const r = nav.route, feats = [], t0 = Math.max(0, nav.traveled - 14);   // starts behind the car, below the screen edge
   const seg = (a, b, o) => {
@@ -1662,12 +1671,16 @@ function addOverlays() {
     const T = night ? TESLA.dark : TESLA.light, cap = { 'line-cap': 'round', 'line-join': 'round' };
     map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.done, 'line-width': realWidth(12) } }, before);
     map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(13.5) } }, before);
+    // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
+    map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(11.5) } }, before);
+    map.addLayer({ id: 'xa-stubs', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(10) } }, before);
     map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(12) } }, before);
     // Tesla: one solid blue line along the road with a thin darker edge — no glow, no arrows
     const flat = { 'line-cap': 'butt', 'line-join': 'round' };      // flat ends: the fading pieces meet without overlapping stripes
     // one smooth line that fades to fully transparent at its end (no pieces, no seams) — like Tesla
     const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
-    const fade = c => ['interpolate', ['linear'], ['line-progress'], 0, rgba(c, 0), 0.18, rgba(c, 1), 0.42, rgba(c, 1), 0.6, rgba(c, 0.7), 0.76, rgba(c, 0.38), 0.9, rgba(c, 0.13), 1, rgba(c, 0)];   // long, gentle fade ahead
+    const fade = c => ['interpolate', ['linear'], ['line-progress'], 0, rgba(c, 0), 0.11, rgba(c, 1), 0.5, rgba(c, 1), 0.68, rgba(c, 0.75), 0.82, rgba(c, 0.42), 0.93, rgba(c, 0.15), 1, rgba(c, 0)];   // long reach, slow fade
     map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-gradient': fade(T.routeEdge), 'line-width': realWidth(5.4) } }, before);
     map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-gradient': fade(T.route), 'line-width': realWidth(4.6) } }, before);
     map.addSource('xa-head', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -1751,7 +1764,7 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
-  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; applyRoadMode();
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; applyRoadMode(); stubsFor = -1;
   destMarker?.remove(); destMarker = null;
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
@@ -1801,7 +1814,7 @@ async function prefetchRoute(route) {
 }
 function endRoute() {
   gps.snapped = null; gps.along = null;
-  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode(); if (NATIVE) map.N.routeLine?.('');
+  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode(); stubsFor = -1; map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: [] }); if (NATIVE) map.N.routeLine?.('');
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
@@ -2194,8 +2207,25 @@ function nextStep() {
   for (let i = 0; i < s.length; i++) if (s[i].start > nav.traveled + 1) return i;
   return s.length - 1;
 }
+let stubsFor = -1;
+function updateStubs(ni) {                       // crossing roads at the next two turns (from the router's intersection data)
+  if (!NATIVE || ni === stubsFor) return; stubsFor = ni;
+  const feats = [], r = nav.route;
+  for (const k of [ni, ni + 1]) {
+    const st = r.steps[k]?.step; if (!st?.intersections) continue;
+    for (const x of st.intersections.slice(0, 3)) {
+      if (!x.location || !x.bearings) continue;
+      for (const b of x.bearings) {
+        const pts = [x.location]; for (let m = 8; m <= 32; m += 8) pts.push(offsetPos(x.location, b, m));
+        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } });
+      }
+    }
+  }
+  map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: feats });
+}
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
+  updateStubs(ni);
   $('turnIcon').innerHTML = arrowSVG(st);
   $('turnDist').textContent = fmtDist(toTurn);
   $('turnText').textContent = actionText(st);
@@ -2410,6 +2440,36 @@ for (const [k, id] of [['home', 'homeBtn'], ['work', 'workBtn']]) {
   $(id).addEventListener('pointerup', () => clearTimeout(holdTimer));
 }
 refreshPlaceButtons();
+
+// ---- more saved places (+): tap one to drive there; "Save this destination" adds one; hold to remove
+const EXTRA_DEFAULT = [
+  { name: 'Seven Center', letter: 'S', pos: [51.4926986, 35.7279972] },
+  { name: 'Vala', letter: 'V', pos: [51.371952, 35.734012] },
+];
+let extra; try { extra = JSON.parse(localStorage.getItem('xanav.extra') || 'null'); } catch {}
+if (!Array.isArray(extra)) extra = EXTRA_DEFAULT.slice();
+const saveExtra = () => { try { localStorage.setItem('xanav.extra', JSON.stringify(extra)); } catch {} };
+function renderPlaces() {
+  const box = $('places'); box.innerHTML = '';
+  extra.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'pl';
+    d.innerHTML = '<i></i><span><span class="nm"></span><small>tap to go · hold to remove</small></span>';
+    d.querySelector('i').textContent = p.letter || p.name[0]; d.querySelector('.nm').textContent = p.name;
+    d.onclick = () => { box.classList.remove('open'); startRoute(p.pos, { name: p.name }); };
+    let t = 0; d.addEventListener('pointerdown', () => { t = setTimeout(() => { if (confirm('Remove ' + p.name + '?')) { extra.splice(i, 1); saveExtra(); renderPlaces(); } }, 900); });
+    d.addEventListener('pointerup', () => clearTimeout(t));
+    box.appendChild(d);
+  });
+  const add = document.createElement('div'); add.className = 'pl add'; add.innerHTML = '<i>+</i><span>Save this destination<small>pick a place first, then tap here</small></span>';
+  add.onclick = () => {
+    if (!nav.dest) { note('Choose the place first (search or tap the map), then tap + again', 6000); box.classList.remove('open'); return; }
+    const name = (prompt('Name for this place', nav.destName || '') || '').trim(); if (!name) return;
+    extra.push({ name, letter: name[0].toUpperCase(), pos: nav.dest.slice() }); saveExtra(); renderPlaces();
+  };
+  box.appendChild(add);
+}
+renderPlaces();
+$('moreBtn').onclick = () => $('places').classList.toggle('open');
 
 async function reverseName(pos) {                    // map tap: look up a readable address
   try {

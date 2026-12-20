@@ -72,8 +72,8 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "  col = mix(col, vec3(0.006, 0.009, 0.013), glass);\n" +
         "  vec3 n = normalize(vN); float inside = gl_FrontFacing ? 0.0 : 1.0; n = mix(n, -n, inside);\n" +
         "  float dif = max(dot(n, uL), 0.0), sky = 0.5 + 0.5 * n.y, sp = pow(max(dot(n, uH), 0.0), 40.0);\n" +
-        "  vec3 c = col * (0.45 + 0.9 * dif + 0.3 * sky) * (1.0 - 0.5 * glass) + vec3(0.05) * sp * (1.0 - red) + vec3(0.006, 0.007, 0.009) * sky * (1.0 - glass);\n" +   // calm, even reflections (no cracked-glass look)
-        "  c = mix(c, vec3(0.008), inside);\n" +
+        "  vec3 c = col * (0.85 + 0.45 * dif + 0.1 * sky) * (1.0 - 0.5 * glass) + vec3(0.05) * sp * (1.0 - red) + vec3(0.006, 0.007, 0.009) * sky * (1.0 - glass);\n" +   // calm, even reflections (no cracked-glass look)
+        "  c = mix(c, vec3(0.012), inside);\n" +
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
         "}\n";
     private static final String VS_SHELL =
@@ -94,7 +94,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "void main() {\n" +
         "  vec3 n = normalize(vN); float dif = max(dot(n, uL), 0.0), sky = 0.5 + 0.5 * n.y;\n" +
         "  float sp = pow(max(dot(n, uH), 0.0), 40.0);\n" +
-        "  vec3 c = vec3(0.012) * (0.45 + 0.9 * dif + 0.3 * sky) + vec3(0.006, 0.007, 0.009) * sky;\n" +
+        "  vec3 c = vec3(0.012) * (0.85 + 0.45 * dif + 0.1 * sky) + vec3(0.006, 0.007, 0.009) * sky;\n" +
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
         "}\n";
     // wheels: a small cylinder (axis = x) that rolls (spin about x) and, at the front, steers (about y)
