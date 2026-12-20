@@ -284,6 +284,66 @@
   #creditMore { display: none; } #credit.open #creditMore { display: inline; }
   .dest-pin { width: 4.4vh; height: 4.4vh; border-radius: 50% 50% 50% 0; background: var(--red); transform: rotate(-45deg);
     border: 0.6vh solid #fff; box-shadow: var(--shadow); }
+
+  /* ================= Tesla-style layout: full-screen map, floating glass cards ================= */
+  #app { grid-template-rows: 1fr; }
+  #mapWrap { grid-row: 1; }
+  :root { --card: rgba(255,255,255,0.93); --shadow: 0 0.6vh 2.4vh rgba(0,0,0,.16); }
+  body.night { --card: rgba(30,32,36,0.92); --shadow: 0 0.6vh 2.4vh rgba(0,0,0,.5); }
+  /* bottom bar: a floating pill instead of a full-width dock */
+  #dock { position: absolute; bottom: 2vh; right: 2vh; height: 10vh; z-index: 4;   /* no transform: old WebView hit-tests shifted elements wrong */
+    background: var(--card); border: 0; border-radius: 5vh; box-shadow: var(--shadow); padding: 0 1.2vh; white-space: nowrap; }
+  #dock .lbl { display: none; }
+  #dock .grow { display: none; }
+  .dockBtn { height: 8vh; min-width: 8vh; padding: 0 1.4vh; border-radius: 4vh; }
+  .dockBtn svg { width: 4vh; height: 4vh; }
+  #fastBtn { font-size: 2.4vh; }
+  #clock { font-size: 3vh; padding: 0 1.6vh 0 1vh; }
+  #trip { height: 7vh; gap: 2.6vh; margin-left: 1.4vh; padding-left: 2.4vh; }
+  .nogap #trip > * + * { margin-left: 2.6vh; }
+  .stat b { font-size: 3.4vh; }
+  .stat span { font-size: 1.8vh; }
+  #trafficStat { display: none; }
+  #endBtn { border-radius: 3.5vh; font-size: 2.6vh; padding: 1.4vh 3vh; }
+  /* speed: a clean number like Tesla (no dial) + the limit sign beside it */
+  #speedCard { width: 15vh; height: 13vh; border-radius: 2.6vh; left: 2vh; bottom: 2vh; }
+  #gauge, #gpsLine { display: none; }
+  #speedVal { top: 44%; font-size: 7.4vh; letter-spacing: -0.2vh; }
+  #speedUnit { top: 72%; font-size: 1.9vh; }
+  #limit { left: 18.5vh; bottom: 3.5vh; width: 10vh; height: 10vh; border-width: 1.1vh; }
+  #limitVal { font-size: 4vh; }
+  /* turn card: compact, top-left */
+  #turn { top: 2vh; left: 2vh; width: 56vh; border-radius: 2.6vh; padding: 1.8vh 2.2vh; }
+  #turn svg { width: 8.5vh; height: 8.5vh; }
+  #turnDist { font-size: 5.6vh; }
+  #turnStreet { font-size: 3.4vh; }
+  #then { top: 21vh; left: 2vh; border-radius: 1.8vh; font-size: 2.2vh; }
+  /* "Navigate" search pill top-left when there is no route */
+  #hint { top: 2vh; left: 2vh; transform: none; border-radius: 3vh; padding: 1.8vh 3vh; font-size: 2.6vh; font-weight: 600; }
+  /* right column: smaller glass buttons */
+  #mapBtns { top: 2vh; right: 2vh; gap: 1.4vh; }
+  .nogap #mapBtns > * + * { margin-top: 1.4vh; }
+  .round { width: 8vh; height: 8vh; }
+  .round svg { width: 3.8vh; height: 3.8vh; }
+  #weather { width: 8vh; height: 8vh; border-radius: 2.2vh; }
+  #wxIcon { font-size: 3.2vh; } #wxTemp { font-size: 2.2vh; }
+  /* music: a slim strip under the top-right (cover · title / artist · controls) */
+  #music { top: 2vh; right: 12vh; width: 50vh; flex-direction: row; align-items: center; padding: 1.2vh 1.4vh; border-radius: 2.6vh; gap: 1.6vh; }
+  .nogap #music > * + * { margin-top: 0; margin-left: 1.6vh; }
+  #mArt { width: 9vh; height: 9vh; align-self: center; border-radius: 1.4vh; font-size: 4vh; }
+  #vinyl, #ring { top: 4%; height: 92%; width: 8.3vh; margin-left: -4.15vh; }
+  #mText { flex: 1; text-align: left; min-width: 0; }
+  #mTitle { font-size: 2.6vh; }
+  #mArtist { font-size: 2vh; }
+  #mCtrl { gap: 1.2vh; }
+  .nogap #mCtrl > * + * { margin-left: 1.2vh; }
+  .mBtn { width: 6vh; height: 6vh; }
+  .mBtn svg { width: 3vh; height: 3vh; }
+  .mBtn.main { width: 7.4vh; height: 7.4vh; }
+  .mBtn.main svg { width: 3.6vh; height: 3.6vh; }
+  #update { bottom: 14vh; }
+  #mapdl { bottom: 25vh; }
+  #credit { bottom: 14vh; }
 </style>
 </head>
 <body>
@@ -337,7 +397,7 @@
     <div id="limit" title="Speed limit"><span id="limitVal">–</span></div>
     <div id="update"><i id="updBar"><b></b></i><span id="updText">New version</span><button id="updBtn">Update</button><button id="updLater" title="Later">✕</button></div>
     <div id="mapdl"><i id="mapBar"><b></b></i><span id="mapText">Offline Iran map</span><button id="mapBtn">Download</button><button id="mapLater" title="Later">✕</button></div>
-    <div id="hint">🔍  Where to? — search or tap the map</div>
+    <div id="hint">🔍  Navigate</div>
     <div id="searchPanel">
       <div id="searchBar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.8-4.8"/></svg>
@@ -1250,8 +1310,8 @@ function applyRoadMode() {
 }
 // Tesla-like palettes for the native map (dark: charcoal ground, grey roads; light: pale grey ground, white roads; blue route)
 const TESLA = {
-  dark:  { ground: '#16181b', water: '#1c2530', road: '#3a3e45', edge: '#2a2d32', label: '#9ea4ad', halo: '#16181b', route: '#3e7bfa', routeRoad: '#3a3e45', done: '#4a4e55' },
-  light: { ground: '#eceef1', water: '#c9d5e3', road: '#ffffff', edge: '#d3d7dd', label: '#6b7280', halo: '#eceef1', route: '#3e6ae1', routeRoad: '#ffffff', done: '#c4c8ce' },
+  dark:  { ground: '#16181b', water: '#1c2530', road: '#3a3e45', edge: '#2a2d32', label: '#9ea4ad', halo: '#16181b', route: '#3d86f7', routeEdge: '#1d4fb3', routeRoad: '#3a3e45', done: '#4a4e55' },
+  light: { ground: '#eceef1', water: '#c9d5e3', road: '#ffffff', edge: '#d3d7dd', label: '#6b7280', halo: '#eceef1', route: '#3e6ae1', routeEdge: '#2a4fb0', routeRoad: '#ffffff', done: '#c4c8ce' },
 };
 function teslaPaint(l) {
   const t = night ? TESLA.dark : TESLA.light, id = l.id;
@@ -1314,7 +1374,8 @@ let lastArrows = 0;
 function updateArrows(now) {                      // chevrons flowing forward just ahead of the car
   if (now - lastArrows < (NATIVE ? 250 : 40)) return; lastArrows = now;
   const src = map.getSource('route-arrows'); if (!src) return;
-  if (nav.mode !== 'nav') { src.setData({ type: 'FeatureCollection', features: [] }); return; }
+  if (nav.mode !== 'nav' || NATIVE) { if (!updateArrows.empty) { src.setData({ type: 'FeatureCollection', features: [] }); updateArrows.empty = true; } return; }
+  updateArrows.empty = false;
   const spacing = 7, reach = 70, phase = (now / 1000 * 6) % spacing, feats = [];   // short run in front of the car, like Tesla
   for (let a = 5 + phase; a < reach; a += spacing) {
     const d = nav.traveled + a; if (d > nav.route.total - 3) break;
@@ -1334,8 +1395,9 @@ function addOverlays() {
     map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.done, 'line-width': realWidth(12) } }, before);
     map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(13.5) } }, before);
     map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(12) } }, before);
-    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-opacity': 0.35, 'line-width': realWidth(5) } }, before);
-    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-width': realWidth(3.2) } }, before);
+    // Tesla: one solid blue line along the road with a thin darker edge — no glow, no arrows
+    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.routeEdge, 'line-width': realWidth(5.4) } }, before);
+    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-width': realWidth(4.6) } }, before);
   } else {
   map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#9aa4b5', 'line-width': width(4, 18) } }, before);
@@ -1467,7 +1529,7 @@ function endRoute() {
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
-  $('hint').textContent = '🔍  Where to? — search or tap the map'; $('hint').style.display = 'block';
+  $('hint').textContent = '🔍  Navigate'; $('hint').style.display = 'block';
   if (gps.pos) car.pos = gps.pos.slice();
   setSimButton();
 }
@@ -2281,7 +2343,11 @@ $('mapLater').onclick = () => { $('mapdl').style.display = 'none'; try { localSt
 // ================= Controls =================
 map.on('click', e => {
   const pos = [e.lngLat.lng, e.lngLat.lat];
-  if (picking) { savePlace(picking, pos); }
+  if (picking) {                                          // Home / Office being set: save it and go there
+    const k = picking; savePlace(k, pos);
+    startRoute(pos, { sim: false, name: (k === 'home' ? 'Home · ' : 'Office · ') + PLACES[k].name });
+    return;
+  }
   startRoute(pos, { sim: false });
 });
 map.on('dragstart', () => { follow = false; $('recenter').style.display = 'flex'; if (NATIVE) { lastTrack = ''; map.N.track(false, camZoom, camPitch); } });
