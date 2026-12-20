@@ -1357,6 +1357,27 @@ function streetTraffic(name) {
   if (t === 'mod') return cls === 'major' ? 'mod' : 'light';
   return 'light';
 }
+// Tesla: only a short blue stretch ahead of the car, fading out at its end
+const AHEAD_SOLID = 25, AHEAD_FADE = 30, FADE_STEPS = 12;
+function aheadFC() {
+  const r = nav.route, feats = [], t0 = Math.max(0, nav.traveled - 4);
+  const seg = (a, b, o) => {
+    if (b <= a) return;
+    const c = [pointAt(a + 0.01).pos];
+    for (let j = 0; j < r.coords.length; j++) if (r.cum[j] > a && r.cum[j] < b) c.push(r.coords[j]);
+    c.push(pointAt(Math.min(b, r.total)).pos);
+    if (c.length > 1) feats.push({ type: 'Feature', properties: { o }, geometry: { type: 'LineString', coordinates: c } });
+  };
+  const end = Math.min(r.total, nav.traveled + AHEAD_SOLID);
+  seg(t0, end, 1);
+  for (let i = 0; i < FADE_STEPS; i++) {
+    const a = nav.traveled + AHEAD_SOLID + AHEAD_FADE * i / FADE_STEPS, b = nav.traveled + AHEAD_SOLID + AHEAD_FADE * (i + 1) / FADE_STEPS;
+    if (a >= r.total) break;
+    seg(a, Math.min(b, r.total), Math.max(0.03, 1 - (i + 1) / (FADE_STEPS + 1)));
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+let lastAhead = 0;
 function remainingRouteFC() {                    // what is still ahead, cut per step and coloured by its street
   const r = nav.route, feats = [];
   for (let i = 0; i < r.steps.length; i++) {
@@ -1396,8 +1417,9 @@ function addOverlays() {
     map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(13.5) } }, before);
     map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(12) } }, before);
     // Tesla: one solid blue line along the road with a thin darker edge — no glow, no arrows
-    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.routeEdge, 'line-width': realWidth(5.4) } }, before);
-    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: cap, paint: { 'line-color': T.route, 'line-width': realWidth(4.6) } }, before);
+    const flat = { 'line-cap': 'butt', 'line-join': 'round' };      // flat ends: the fading pieces meet without overlapping stripes
+    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: flat, paint: { 'line-color': T.routeEdge, 'line-width': realWidth(5.4), 'line-opacity': ['coalesce', ['get', 'o'], 1] } }, before);
+    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: flat, paint: { 'line-color': T.route, 'line-width': realWidth(4.6), 'line-opacity': ['coalesce', ['get', 'o'], 1] } }, before);
   } else {
   map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#9aa4b5', 'line-width': width(4, 18) } }, before);
@@ -1482,7 +1504,7 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   else { const el = document.createElement('div'); el.className = 'dest-pin';
     destMarker = new MarkerCls({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map); }
   map.getSource('route-all')?.setData(lineFC(nav.route.coords));
-  map.getSource('route-left')?.setData(lineFC(nav.route.coords));
+  map.getSource('route-left')?.setData(NATIVE ? aheadFC() : lineFC(nav.route.coords));
   if (!sim && gps.pos) { const sn = snapToRoute(gps.pos); gps.snapped = sn.off < 35 ? sn.point : null; }
   if (sim) { car.pos = nav.route.coords[0].slice(); car.bearing = shownBearing = bearingOf(nav.route.coords[0], nav.route.coords[1]); }
   $('hint').style.display = 'none'; $('turn').style.display = 'flex'; $('trip').style.display = 'flex'; $('dock').classList.add('nav');
@@ -1933,7 +1955,8 @@ function updateNavUI(now) {
   $('remDist').textContent = (left / 1000).toFixed(1);
   $('remTime').textContent = Math.ceil(secLeft / 60);
   $('etaVal').textContent = new Date(Date.now() + secLeft * 1000).toTimeString().slice(0, 5);
-  if (now - lastLine > (NATIVE ? 3000 : 400)) {          // native map: rebuilding the line often is too heavy
+  if (NATIVE && now - lastAhead > 250) { lastAhead = now; map.getSource('route-left')?.setData(aheadFC()); }
+  if (!NATIVE && now - lastLine > 400) {          // native map: rebuilding the line often is too heavy
     lastLine = now;
     const p = pointAt(nav.traveled + 0.01);
     map.getSource('route-left')?.setData(remainingRouteFC());
