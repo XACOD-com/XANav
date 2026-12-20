@@ -42,7 +42,7 @@ try {
     const P = new Float32Array(Buffer.from(raw.p, 'base64').buffer.slice(0)), G = new Float32Array(Buffer.from(raw.g, 'base64').buffer.slice(0));
     const I0 = new Uint32Array(Buffer.from(raw.i, 'base64').buffer.slice(0));
     const TARGET = Number(process.env.CAR_TRIS || 6000);
-    const [I1] = MeshoptSimplifier.simplify(I0, P, 3, TARGET * 3, 0.08, []);   // keeps the shape, no holes
+    let [I1] = MeshoptSimplifier.simplify(I0, P, 3, TARGET * 3, 1.0, []);   // keeps the shape, no holes
     const map = new Map(), Pn = [], Gs = [];
     const I = Array.from(I1, i => { let u = map.get(i); if (u === undefined) { u = Pn.length / 3; map.set(i, u); Pn.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); Gs.push(G[i]); } return u; });
     const nv = Pn.length / 3, N = new Float32Array(nv * 3);
@@ -52,6 +52,19 @@ try {
       const wx = Pn[c * 3] - Pn[a * 3], wy = Pn[c * 3 + 1] - Pn[a * 3 + 1], wz = Pn[c * 3 + 2] - Pn[a * 3 + 2];
       const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
       for (const q of [a, b2, c]) { N[q * 3] += nx; N[q * 3 + 1] += ny; N[q * 3 + 2] += nz; }
+    }
+    {                                                            // smooth the scan's tiny bumps out of the shading (normals only: shape stays)
+      const nb = Array.from({ length: nv }, () => new Set());
+      for (let t = 0; t < I.length; t += 3) { const [a, b2, c] = [I[t], I[t + 1], I[t + 2]]; nb[a].add(b2).add(c); nb[b2].add(a).add(c); nb[c].add(a).add(b2); }
+      for (let i = 0; i < nv; i++) { const L = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; N[i * 3] /= L; N[i * 3 + 1] /= L; N[i * 3 + 2] /= L; }
+      for (let it = 0; it < 3; it++) {
+        const M = N.slice();
+        for (let i = 0; i < nv; i++) { let x = N[i * 3], y = N[i * 3 + 1], z = N[i * 3 + 2];
+          for (const j of nb[i]) { const d = N[i * 3] * N[j * 3] + N[i * 3 + 1] * N[j * 3 + 1] + N[i * 3 + 2] * N[j * 3 + 2];
+            if (d > 0.5) { x += N[j * 3]; y += N[j * 3 + 1]; z += N[j * 3 + 2]; } }     // keep real edges (>60°) sharp
+          const L = Math.hypot(x, y, z) || 1; M[i * 3] = x / L; M[i * 3 + 1] = y / L; M[i * 3 + 2] = z / L; }
+        N.set(M);
+      }
     }
     const buf = Buffer.alloc(8 + nv * 36 + I.length * 2);
     buf.writeInt32LE(nv, 0); buf.writeInt32LE(I.length, 4);
