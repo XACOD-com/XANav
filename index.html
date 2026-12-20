@@ -1243,6 +1243,29 @@ const carIcon = {
   },
 };
 window.__carIcon = carIcon;   // tools/make_car_icons.mjs
+// build tool: the ORIGINAL car model exactly (every triangle, its texture, its normals) for the app's native 3D car
+window.__exportCarFull = async () => {
+  const model = await loadCarModel(); if (!model) return null;
+  const root = normalizeModel(model.clone(true)); root.updateMatrixWorld(true);
+  const F = []; let tex = null; const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry, pos = g.attributes.position, nrm = g.attributes.normal, uv = g.attributes.uv, idx = g.index;
+    const map = [].concat(o.material)[0]?.map; if (map && !tex) tex = map;
+    nm.getNormalMatrix(o.matrixWorld);
+    const cnt = idx ? idx.count : pos.count;
+    for (let k = 0; k < cnt; k++) {
+      const i = idx ? idx.getX(k) : k;
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (nrm) n.fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize(); else n.set(0, 1, 0);
+      F.push(v.x, v.y, v.z, n.x, n.y, n.z, uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0, pos.getY(i));   // last: scan height (for the glass band)
+    }
+  });
+  const enc = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
+  let png = null;
+  if (tex?.image) { const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; c.getContext('2d').drawImage(tex.image, 0, 0, S, S); png = c.toDataURL('image/png').split(',')[1]; }
+  return { mesh: enc(new Uint8Array(new Float32Array(F).buffer)), verts: F.length / 9, png, flipY: tex ? tex.flipY : false };
+};
 // build tool: the car at full detail as plain arrays (welded seams, glass mask), simplified later in node by meshoptimizer
 window.__exportCarRaw = async () => {
   const model = await loadCarModel(); if (!model) return null;
