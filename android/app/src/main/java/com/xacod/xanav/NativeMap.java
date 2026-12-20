@@ -214,6 +214,18 @@ class NativeMap {
         }
 
         /** the car seen from n angles (one strip, frames side by side); null: single picture again */
+        @JavascriptInterface public void routeLine(String json) {
+            double[] x = null, y = null, d = null; double back = 14, ahead = 28;
+            if (json != null && !json.isEmpty()) try {
+                JSONObject o = new JSONObject(json); JSONArray c = o.getJSONArray("c"), dd = o.getJSONArray("d");
+                int n = c.length(); x = new double[n]; y = new double[n]; d = new double[n];
+                for (int i = 0; i < n; i++) { JSONArray q = c.getJSONArray(i); x[i] = q.getDouble(0); y[i] = q.getDouble(1); d[i] = dd.getDouble(i); }
+                back = o.optDouble("a", 14); ahead = o.optDouble("b", 28);
+            } catch (Exception e) { MainActivity.logStatic("route line: " + e); x = null; }
+            final double[] fx = x, fy = y, fd = d; final double fb = back, fa = ahead;
+            ui.post(() -> { rX = fx; rY = fy; rD = fd; rBack = fb; rAhead = fa; rIdx = 0; lastLine = ""; });
+        }
+
         @JavascriptInterface public void carFrames(String pngBase64, int n) {
             Bitmap[] fr = null;
             if (pngBase64 != null && n > 0) try {
@@ -404,6 +416,7 @@ class NativeMap {
     private void frame(double dt) {
         if (map == null) return;
         double[] p = current(android.os.SystemClock.uptimeMillis()); if (p == null) return;
+        trimRoute(p[0], p[1]);
         boolean north = tiltT < 1;                                   // 2D: north up
         int w = view.getWidth(), h = view.getHeight();
         float cx = pad[0] + (w - pad[0] - pad[2]) / 2f, cy = pad[1] + (h - pad[1] - pad[3]) / 2f;
@@ -431,6 +444,32 @@ class NativeMap {
             zCur = map.getCameraPosition().zoom; tiltCur = map.getCameraPosition().tilt;
         }
         carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
+    }
+
+    private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;
+    private void trimRoute(double lng, double lat) {
+        if (rX == null || style == null || rX.length < 2) return;
+        long now = android.os.SystemClock.uptimeMillis(); if (now - lastLineAt < 33) return; lastLineAt = now;
+        double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540, best = 1e18, along = 0;
+        int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 80);
+        for (int i = from; i < to; i++) {
+            double ax = (rX[i] - lng) * kx, ay = (rY[i] - lat) * ky, bx = (rX[i + 1] - lng) * kx, by = (rY[i + 1] - lat) * ky;
+            double dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+            double qx = ax + dx * t, qy = ay + dy * t, dist = qx * qx + qy * qy;
+            if (dist < best) { best = dist; rIdx = i; along = rD[i] + (rD[i + 1] - rD[i]) * t; }
+        }
+        double a = Math.max(0, along - rBack), b = Math.min(rD[rD.length - 1], along + rAhead);
+        StringBuilder sb = new StringBuilder("{\"type\":\"Feature\",\"properties\":{},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[");
+        appendAt(sb, a);
+        for (int i = 0; i < rD.length; i++) if (rD[i] > a && rD[i] < b) sb.append(",[").append(rX[i]).append(',').append(rY[i]).append(']');
+        sb.append(','); appendAt(sb, b); sb.append("]}}");
+        String js = sb.toString(); if (js.equals(lastLine)) return; lastLine = js;
+        Source src = style.getSource("route-left"); if (src instanceof GeoJsonSource) ((GeoJsonSource) src).setGeoJson(js);
+    }
+    private void appendAt(StringBuilder sb, double dist) {
+        int i = 0; while (i < rD.length - 2 && rD[i + 1] < dist) i++;
+        double seg = rD[i + 1] - rD[i], t = seg > 0 ? Math.max(0, Math.min(1, (dist - rD[i]) / seg)) : 0;
+        sb.append('[').append(rX[i] + (rX[i + 1] - rX[i]) * t).append(',').append(rY[i] + (rY[i + 1] - rY[i]) * t).append(']');
     }
 
     private boolean carUpright = true;
