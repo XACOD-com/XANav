@@ -67,13 +67,13 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "uniform sampler2D uTex; uniform vec3 uL; uniform vec3 uH; uniform vec3 uV;\n" +
         "void main() {\n" +
         "  vec3 col = pow(texture2D(uTex, vT).rgb, vec3(2.2));\n" +          // clean baked paint (made at build time)
-        "  float red = smoothstep(0.05, 0.12, col.r - max(col.g, col.b));\n" +
+        "  float red = smoothstep(0.12, 0.2, col.r - max(col.g, col.b));\n" +
         "  float glass = smoothstep(0.262, 0.278, vY) * (1.0 - smoothstep(0.42, 0.44, vY)) * (1.0 - smoothstep(0.78, 0.9, vUp)) * (1.0 - red);\n" +
         "  col = mix(col, vec3(0.006, 0.009, 0.013), glass);\n" +
-        "  vec3 n = normalize(vN); float inside = gl_FrontFacing ? 0.0 : 1.0; n = mix(n, -n, inside);\n" +
+        "  vec3 n = normalize(vN); if (dot(n, uV) < 0.0) n = -n;\n" +   // the scan has some flipped bits: always light the side we see
         "  float dif = max(dot(n, uL), 0.0), sky = 0.5 + 0.5 * n.y, sp = pow(max(dot(n, uH), 0.0), 40.0);\n" +
-        "  vec3 c = col * (1.05 + 0.18 * dif) * (1.0 - 0.35 * glass) + vec3(0.02) * sp * (1.0 - red);\n" +   // one even black all round (only a soft hint of shape)   // calm, even reflections (no cracked-glass look)
-        "  c = mix(c, vec3(0.012), inside);\n" +
+        "  vec3 c = col * (1.1 + 0.12 * dif) * (1.0 - 0.35 * glass) + vec3(0.012) * sp * (1.0 - red);\n" +   // one even black all round (only a soft hint of shape)   // calm, even reflections (no cracked-glass look)
+        
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
         "}\n";
     private static final String VS_SHELL =
@@ -94,7 +94,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "void main() {\n" +
         "  vec3 n = normalize(vN); float dif = max(dot(n, uL), 0.0), sky = 0.5 + 0.5 * n.y;\n" +
         "  float sp = pow(max(dot(n, uH), 0.0), 40.0);\n" +
-        "  vec3 c = vec3(0.012) * (1.05 + 0.18 * dif);\n" +
+        "  vec3 c = vec3(0.012) * (1.1 + 0.12 * dif);\n" +
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
         "}\n";
     // wheels: a small cylinder (axis = x) that rolls (spin about x) and, at the front, steers (about y)
@@ -246,13 +246,15 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         GLES20.glDisableVertexAttribArray(aP);
 
-        if (shN > 0 && !light) {                                      // inner shell first (depth), then the car over it
+        if (shN > 0) {                                                // black backing first (no depth), then the car over it
             GLES20.glUseProgram(shellProg); setCommon(shellProg, cr, sr, ct, st);
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(shellProg, "uOff"), light ? 0f : 0.012f);
+            // a slightly bigger black copy drawn first WITHOUT depth: the real body paints over it, and wherever the scan has
+            // a pin-hole (the dark dots) this black shows instead of the road behind the car
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(shellProg, "uOff"), -0.006f);
             float[] L0 = norm(-0.35f, 0.85f, 0.45f), H0 = norm(L0[0], L0[1] + ct, L0[2] + st);
             GLES20.glUniform3f(GLES20.glGetUniformLocation(shellProg, "uL"), L0[0], L0[1], L0[2]);
             GLES20.glUniform3f(GLES20.glGetUniformLocation(shellProg, "uH"), H0[0], H0[1], H0[2]);
-            GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthFunc(GLES20.GL_LESS);
+            GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, shVbo);
             int sp = GLES20.glGetAttribLocation(shellProg, "aP"), sn = GLES20.glGetAttribLocation(shellProg, "aN");
             GLES20.glEnableVertexAttribArray(sp); GLES20.glEnableVertexAttribArray(sn);
@@ -261,6 +263,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, shN, GLES20.GL_UNSIGNED_SHORT, 0);
             GLES20.glDisableVertexAttribArray(sp); GLES20.glDisableVertexAttribArray(sn);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0); GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+            GLES20.glDepthMask(true);
         }
         // the car
         GLES20.glUseProgram(prog);

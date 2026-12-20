@@ -1324,7 +1324,7 @@ window.__exportCarFull = async () => {
       const red = ss(0.12, 0.25, t[0] - Math.max(t[1], t[2])), paint = ss(0.08, 0.22, lw) * (1 - red);
       const rest = [0, 1, 2].map(k => (l + (t[k] - l) * red) * (0.25 + 0.4 * red));   // glass / trim: dark like the real car
       // the owner's car is black all over: everything except the red lamps becomes one clean black (no grey patches, no dots)
-      const lamp = ss(0.2, 0.6, red) * ss(0.02, 0.06, t[0]);
+      const lamp = ss(0.45, 0.8, red) * ss(0.04, 0.09, t[0]) * ss(0.25, 0.6, ([b6[i * 3] - Math.max(b6[i * 3 + 1], b6[i * 3 + 2])][0]) / 0.25);   // only real lamp areas, not red-ish noise on the paint
       for (let k = 0; k < 3; k++) d[i * 4 + k] = Math.round(255 * Math.pow(0.012 + ([0.5, 0.03, 0.03][k] - 0.012) * lamp, 1 / 2.2));
       d[i * 4 + 3] = 255;
     }
