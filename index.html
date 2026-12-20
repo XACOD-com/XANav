@@ -1161,12 +1161,48 @@ const carIcon = {
     if (this.made === key) return;
     // WebGL is not available next to the native map on many units: use the pictures made at build time (tools/make_car_icons.mjs)
     map.N.carView?.(is3D);                                       // 3D: upright picture facing the screen; 2D: flat top view
+    if (is3D && map.N.carFrames) {                               // 3D: 24 angles of the real model, picked by the car's angle on screen
+      fetch(`models/car-spin-${night ? 'night' : 'day'}.png`).then(r => r.ok ? r.arrayBuffer() : null).then(buf => {
+        if (!buf) throw new Error('no car pictures');
+        let bin = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+        map.N.carFrames(btoa(bin), 24); this.made = key;
+        window.__xCar = 'ready'; window.ld?.('car', 'ok', '3D car', 'ready'); ready.car = true; maybeReveal();
+      }).catch(() => { map.N.carFrames(null, 0); this.made = ''; this.makeSingle(key); });
+      return;
+    }
+    map.N.carFrames?.(null, 0);
+    this.makeSingle(key);
+  },
+  makeSingle(key) {
     fetch(`models/car-${is3D ? 'chase' : 'top'}-${night ? 'night' : 'day'}.png`).then(r => r.ok ? r.arrayBuffer() : null).then(buf => {
       if (!buf) throw new Error('no car picture');
       let bin = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
       map.N.addImage('xa-car', btoa(bin), 2); this.made = key;
       window.__xCar = 'ready'; window.ld?.('car', 'ok', '3D car', 'ready'); ready.car = true; maybeReveal();
     }).catch(() => this.render(key, is3D ? 'chase' : 'top'));
+  },
+  // 24 pictures of the car turning (15° apart) in one strip: the native map shows the one matching the car's angle on screen
+  spin(n = 24, S = 256) {
+    return loadCarModel().then(async model => {
+      if (!model) return null;
+      const cv = document.createElement('canvas'); cv.width = cv.height = S;
+      const strip = document.createElement('canvas'); strip.width = S * n; strip.height = S; const sg = strip.getContext('2d');
+      const r = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: true, preserveDrawingBuffer: true });
+      r.setClearColor(0x000000, 0);
+      const sc = new THREE.Scene(); sc.add(new THREE.AmbientLight(0xffffff, 1.3));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.8); sun.position.set(20, 80, 30); sc.add(sun);
+      const c = addLights(await addPlates(addWheels(normalizeModel(model.clone ? model.clone(true) : model))));
+      const g = new THREE.Group(); g.add(shadowPlane(0.22)); g.add(c); sc.add(g); applyLights();
+      (c.userData.lights?.beam || []).forEach(m => { m.visible = false; });
+      const half = CAR_LENGTH_M * 0.56, cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 200);
+      const t = 60 * Math.PI / 180; cam.position.set(0, 60 * Math.cos(t), 60 * Math.sin(t)); cam.up.set(0, 1, 0); cam.lookAt(0, 0.6, 0);
+      for (let i = 0; i < n; i++) {                                // frame i: car turned i·(360/n)° to the right of straight ahead
+        g.rotation.y = -i * (2 * Math.PI / n);
+        r.clear(); r.render(sc, cam); sg.clearRect(i * S, 0, S, S); sg.drawImage(cv, i * S, 0);
+      }
+      r.dispose();
+      return strip.toDataURL('image/png').split(',')[1];
+    });
   },
   render(key, view = 'chase') {                                 // fallback (and how the pictures are made): draw the 3D model
     loadCarModel().then(async model => {

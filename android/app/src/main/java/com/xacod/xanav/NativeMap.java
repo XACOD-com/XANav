@@ -213,6 +213,21 @@ class NativeMap {
             post(() -> { trackOn = on; zT = zoom; tiltT = Math.min(60, tilt); });
         }
 
+        /** the car seen from n angles (one strip, frames side by side); null: single picture again */
+        @JavascriptInterface public void carFrames(String pngBase64, int n) {
+            Bitmap[] fr = null;
+            if (pngBase64 != null && n > 0) try {
+                byte[] d = Base64.decode(pngBase64, Base64.DEFAULT);
+                Bitmap strip = BitmapFactory.decodeByteArray(d, 0, d.length);
+                if (strip != null) {
+                    int w = strip.getWidth() / n, h = strip.getHeight(); fr = new Bitmap[n];
+                    for (int i = 0; i < n; i++) fr[i] = Bitmap.createBitmap(strip, i * w, 0, w, h);
+                }
+            } catch (Throwable e) { MainActivity.logStatic("car frames: " + e); }
+            final Bitmap[] f = fr;
+            ui.post(() -> { frames = f; frameIdx = -1; });
+        }
+
         @JavascriptInterface public void setData(String source, String geojson) {
             post(() -> { if (style == null) return; Source s = style.getSource(source); if (s instanceof GeoJsonSource) ((GeoJsonSource) s).setGeoJson(geojson); });
         }
@@ -232,7 +247,7 @@ class NativeMap {
             if (pixelRatio != density) b = Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * density / pixelRatio)), Math.max(1, Math.round(b.getHeight() * density / pixelRatio)), true);
             Bitmap bb = b;
             images.put(name, new Object[]{ bb, pixelRatio });
-            if ("xa-car".equals(name)) { ui.post(() -> { carImg.setImageBitmap(bb); }); return; }
+            if ("xa-car".equals(name)) { ui.post(() -> { if (frames == null) carImg.setImageBitmap(bb); }); return; }
             post(() -> { if (style != null) style.addImage(name, bb); });
         }
 
@@ -403,7 +418,13 @@ class NativeMap {
             map.moveCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder().target(new LatLng(p[1], p[0]))
                     .zoom(zCur).bearing(camB).tilt(tiltCur).build()));
             double rel = ((p[2] - camB) % 360 + 540) % 360 - 180;
-            rot = north ? (float) p[2] : (float) Math.max(-35, Math.min(35, rel));
+            if (!north && frames != null) {                          // the picture of the car at this angle (real 3D look)
+                double step = 360.0 / frames.length, a = ((rel % 360) + 360) % 360;
+                int idx = (int) Math.round(a / step) % frames.length;
+                if (idx != frameIdx) { frameIdx = idx; carImg.setImageBitmap(frames[idx]); }
+                double res = ((a - idx * step) % 360 + 540) % 360 - 180;   // what is left between two pictures: a small smooth tilt
+                rot = (float) (res * 0.55);
+            } else rot = north ? (float) p[2] : (float) Math.max(-35, Math.min(35, rel));
         } else {                                                      // driver moved the map: the car sits where it is on the map
             PointF sp = map.getProjection().toScreenLocation(new LatLng(p[1], p[0])); cx = sp.x; cy = sp.y;
             rot = carUpright ? 0f : (float) (p[2] - map.getCameraPosition().bearing);
@@ -413,6 +434,7 @@ class NativeMap {
     }
 
     private boolean carUpright = true;
+    private Bitmap[] frames; private int frameIdx = -1;
     private void styleCar() {
         if (style == null) return;
         for (String id : new String[]{ "mapbox-location-foreground-layer", "mapbox-location-background-layer" }) {

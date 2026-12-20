@@ -24,4 +24,13 @@ try {
     console.log(`car-${view}-${mode}.png`, Math.round(png.length * 0.75 / 1024), 'KB');
     await p.close();
   }
+  for (const mode of ['day', 'night']) {                       // 24-angle strips for the 3D view
+    const p = await b.newPage();
+    await p.goto(`http://127.0.0.1:${server.address().port}/index.html?${mode}&flatcar`);
+    await p.waitForFunction(() => window.__carIcon, { timeout: 60000 });
+    const png = await p.evaluate(() => window.__carIcon.spin());
+    fs.writeFileSync(path.join(ROOT, 'models', `car-spin-${mode}.png`), Buffer.from(png, 'base64'));
+    console.log(`car-spin-${mode}.png`, Math.round(png.length * 0.75 / 1024), 'KB');
+    await p.close();
+  }
 } finally { await b.close(); server.close(); }

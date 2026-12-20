@@ -60,7 +60,7 @@ def copy_assets(html):
 
 def make_car_icons():
     """car pictures for the native map (the page cannot use WebGL next to it); remade when the model is newer"""
-    out = os.path.join(ROOT, 'models', 'car-chase-night.png')
+    out = os.path.join(ROOT, 'models', 'car-spin-night.png')
     model = [os.path.join(ROOT, 'models', f) for f in os.listdir(os.path.join(ROOT, 'models')) if f.endswith('.glb')]
     if not os.path.exists(out) or any(os.path.getmtime(m) > os.path.getmtime(out) for m in model):
         subprocess.run(['node', os.path.join(ROOT, 'tools', 'make_car_icons.mjs')], check=True, cwd=os.path.join(ROOT, 'tools'))
