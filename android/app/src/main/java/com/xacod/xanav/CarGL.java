@@ -1,0 +1,170 @@
+package com.xacod.xanav;
+
+import android.content.Context;
+import android.graphics.PixelFormat;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * The car as a real 3D model (simplified mesh, colours baked in: models/car.mesh), drawn with OpenGL ES 2.0 in a
+ * transparent layer between the map and the page. Turns, leans and is lit like a 3D object — no pictures.
+ * Mesh units: metres, wheels on y = 0, front towards -Z.
+ */
+class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
+    // per frame from NativeMap: where (px), how it is turned relative to the view (deg), camera tilt (deg), px per metre
+    private volatile float cx, cy, rel, tilt, k; private volatile boolean show;
+    volatile boolean ok;                       // mesh on the GPU and drawing: the picture fallback can hide
+    private final Context ctx;
+    private int prog, shadowProg, vbo, ibo, nIdx, sw = 1, sh = 1;
+
+    CarGL(Context c) {
+        super(c);
+        ctx = c;
+        setEGLContextClientVersion(2);
+        setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+        getHolder().setFormat(PixelFormat.TRANSLUCENT);
+        setZOrderMediaOverlay(true);            // above the map's surface, below the page
+        setRenderer(this);
+        setRenderMode(RENDERMODE_WHEN_DIRTY);
+    }
+
+    void update(float cx, float cy, float relDeg, float tiltDeg, float pxPerMetre) {
+        this.cx = cx; this.cy = cy; this.rel = relDeg; this.tilt = tiltDeg; this.k = pxPerMetre; this.show = true;
+        requestRender();
+    }
+
+    // ---------------------------------------------------------------- GL
+    private static final String VS =
+        "attribute vec3 aP; attribute vec3 aN; attribute vec3 aC;\n" +
+        "uniform vec2 uC; uniform vec2 uS; uniform float uK; uniform vec2 uR; uniform vec2 uT;\n" +
+        "varying vec3 vC; varying vec3 vN; varying vec2 vG;\n" +
+        "void main() {\n" +
+        "  float x = aP.x * uR.x - aP.z * uR.y, z = aP.x * uR.y + aP.z * uR.x;\n" +    // turn the car
+        "  vN = vec3(aN.x * uR.x - aN.z * uR.y, aN.y, aN.x * uR.y + aN.z * uR.x);\n" +
+        "  float sy = z * uT.x - aP.y * uT.y, d = aP.y * uT.x + z * uT.y;\n" +          // tilt like the map camera
+        "  vec2 px = uC + vec2(x, sy) * uK;\n" +
+        "  gl_Position = vec4(px.x / uS.x * 2.0 - 1.0, 1.0 - px.y / uS.y * 2.0, -d * 0.04, 1.0);\n" +
+        "  vC = aC; vG = aP.xz;\n" +
+        "}\n";
+    private static final String FS =
+        "precision mediump float;\n" +
+        "varying vec3 vC; varying vec3 vN; varying vec2 vG;\n" +
+        "uniform vec3 uL; uniform vec3 uH;\n" +
+        "void main() {\n" +
+        "  vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;\n" +
+        "  float dif = max(dot(n, uL), 0.0), sp = pow(max(dot(n, uH), 0.0), 64.0), sky = 0.5 + 0.5 * n.y;\n" +
+        "  float red = 0.0, glass = smoothstep(0.3, 0.7, vC.g);\n" +
+        "  vec3 paint = vec3(0.006, 0.0065, 0.008), base = mix(mix(paint, vec3(0.008, 0.012, 0.02), glass), vec3(0.55, 0.03, 0.03), red);\n" +
+        "  float gloss = mix(0.18, 0.45, glass);\n" +
+        "  vec3 col = base * (0.5 + 1.2 * dif + 0.3 * sky) + vec3(gloss) * sp + vec3(0.008, 0.009, 0.012) * sky + vec3(0.25, 0.02, 0.02) * red;\n" +
+        "  gl_FragColor = vec4(pow(col, vec3(0.4545)), 1.0);\n" +
+        "}\n";
+    private static final String FS_SHADOW =
+        "precision mediump float;\n" +
+        "varying vec2 vG;\n" +
+        "void main() {\n" +
+        "  vec2 q = vG / vec2(1.35, 2.75); float r = length(q);\n" +
+        "  gl_FragColor = vec4(0.0, 0.0, 0.0, 0.38 * (1.0 - smoothstep(0.55, 1.0, r)));\n" +
+        "}\n";
+
+    @Override public void onSurfaceCreated(GL10 unused, EGLConfig cfg) {
+        try {
+            prog = program(VS, FS); shadowProg = program(VS, FS_SHADOW);
+            byte[] d = read(ctx.getAssets().open("web/models/car.mesh"));
+            ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
+            int nv = b.getInt(0); nIdx = b.getInt(4);
+            int[] ids = new int[2]; GLES20.glGenBuffers(2, ids, 0); vbo = ids[0]; ibo = ids[1];
+            ByteBuffer vb = ByteBuffer.allocateDirect(nv * 36).order(ByteOrder.nativeOrder());
+            vb.put(d, 8, nv * 36).position(0);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, nv * 36, vb, GLES20.GL_STATIC_DRAW);
+            ByteBuffer ib = ByteBuffer.allocateDirect(nIdx * 2).order(ByteOrder.nativeOrder());
+            ib.put(d, 8 + nv * 36, nIdx * 2).position(0);
+            GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ibo);
+            GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, nIdx * 2, ib, GLES20.GL_STATIC_DRAW);
+            ok = true;
+            MainActivity.logStatic("3D car: " + nv + " points, " + nIdx / 3 + " triangles");
+        } catch (Throwable e) { ok = false; MainActivity.logStatic("3D car (GL): " + e); }
+    }
+
+    @Override public void onSurfaceChanged(GL10 unused, int w, int h) { sw = w; sh = h; GLES20.glViewport(0, 0, w, h); }
+
+    private final FloatBuffer quad = ByteBuffer.allocateDirect(4 * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .put(new float[]{ -1.6f, 0.01f, -3.1f,  1.6f, 0.01f, -3.1f,  -1.6f, 0.01f, 3.1f,  1.6f, 0.01f, 3.1f });
+
+    @Override public void onDrawFrame(GL10 unused) {
+        GLES20.glClearColor(0, 0, 0, 0);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+        if (!ok || !show || k <= 0) return;
+        double r = Math.toRadians(rel), t = Math.toRadians(tilt);
+        float cr = (float) Math.cos(r), sr = (float) Math.sin(r), ct = (float) Math.cos(t), st = (float) Math.sin(t);
+
+        // soft shadow on the road
+        GLES20.glUseProgram(shadowProg);
+        setCommon(shadowProg, cr, sr, ct, st);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        int aP = GLES20.glGetAttribLocation(shadowProg, "aP");
+        quad.position(0); GLES20.glEnableVertexAttribArray(aP);
+        GLES20.glVertexAttribPointer(aP, 3, GLES20.GL_FLOAT, false, 12, quad);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(aP);
+
+        // the car
+        GLES20.glUseProgram(prog);
+        setCommon(prog, cr, sr, ct, st);
+        float[] L = norm(-0.35f, 0.85f, 0.45f), V = { 0f, ct, st }, H = norm(L[0] + V[0], L[1] + V[1], L[2] + V[2]);
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uL"), L[0], L[1], L[2]);
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uH"), H[0], H[1], H[2]);
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthFunc(GLES20.GL_LESS);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+        int p = GLES20.glGetAttribLocation(prog, "aP"), n = GLES20.glGetAttribLocation(prog, "aN"), c = GLES20.glGetAttribLocation(prog, "aC");
+        GLES20.glEnableVertexAttribArray(p); GLES20.glEnableVertexAttribArray(n); GLES20.glEnableVertexAttribArray(c);
+        GLES20.glVertexAttribPointer(p, 3, GLES20.GL_FLOAT, false, 36, 0);
+        GLES20.glVertexAttribPointer(n, 3, GLES20.GL_FLOAT, false, 36, 12);
+        GLES20.glVertexAttribPointer(c, 3, GLES20.GL_FLOAT, false, 36, 24);
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ibo);
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, nIdx, GLES20.GL_UNSIGNED_SHORT, 0);
+        GLES20.glDisableVertexAttribArray(p); GLES20.glDisableVertexAttribArray(n); GLES20.glDisableVertexAttribArray(c);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0); GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+
+    private void setCommon(int pr, float cr, float sr, float ct, float st) {
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(pr, "uC"), cx, cy);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(pr, "uS"), sw, sh);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(pr, "uK"), k);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(pr, "uR"), cr, sr);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(pr, "uT"), ct, st);
+    }
+
+    private static float[] norm(float x, float y, float z) { float l = (float) Math.sqrt(x * x + y * y + z * z); return new float[]{ x / l, y / l, z / l }; }
+
+    private static int program(String vs, String fs) {
+        int v = shader(GLES20.GL_VERTEX_SHADER, vs), f = shader(GLES20.GL_FRAGMENT_SHADER, fs), p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v); GLES20.glAttachShader(p, f); GLES20.glLinkProgram(p);
+        int[] st = new int[1]; GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, st, 0);
+        if (st[0] == 0) throw new RuntimeException("link: " + GLES20.glGetProgramInfoLog(p));
+        return p;
+    }
+    private static int shader(int type, String src) {
+        int s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s);
+        int[] st = new int[1]; GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, st, 0);
+        if (st[0] == 0) throw new RuntimeException("shader: " + GLES20.glGetShaderInfoLog(s));
+        return s;
+    }
+    private static byte[] read(InputStream in) throws java.io.IOException {
+        try (InputStream i = in) { ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n; while ((n = i.read(b)) > 0) o.write(b, 0, n); return o.toByteArray(); }
+    }
+}

@@ -33,4 +33,35 @@ try {
     console.log(`car-spin-${mode}.png`, Math.round(png.length * 0.75 / 1024), 'KB');
     await p.close();
   }
+  {                                                             // the car as a clean simplified 3D mesh (models/car.mesh)
+    const { MeshoptSimplifier } = await import('meshoptimizer'); await MeshoptSimplifier.ready;
+    const p = await b.newPage();
+    await p.goto(`http://127.0.0.1:${server.address().port}/index.html?day&flatcar`);
+    await p.waitForFunction(() => window.__exportCarRaw, { timeout: 60000 });
+    const raw = await p.evaluate(() => window.__exportCarRaw()); await p.close();
+    const P = new Float32Array(Buffer.from(raw.p, 'base64').buffer.slice(0)), G = new Float32Array(Buffer.from(raw.g, 'base64').buffer.slice(0));
+    const I0 = new Uint32Array(Buffer.from(raw.i, 'base64').buffer.slice(0));
+    const TARGET = Number(process.env.CAR_TRIS || 6000);
+    const [I1] = MeshoptSimplifier.simplify(I0, P, 3, TARGET * 3, 0.08, []);   // keeps the shape, no holes
+    const map = new Map(), Pn = [], Gs = [];
+    const I = Array.from(I1, i => { let u = map.get(i); if (u === undefined) { u = Pn.length / 3; map.set(i, u); Pn.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); Gs.push(G[i]); } return u; });
+    const nv = Pn.length / 3, N = new Float32Array(nv * 3);
+    for (let t = 0; t < I.length; t += 3) {                      // smooth normals (area weighted)
+      const [a, b2, c] = [I[t], I[t + 1], I[t + 2]];
+      const ux = Pn[b2 * 3] - Pn[a * 3], uy = Pn[b2 * 3 + 1] - Pn[a * 3 + 1], uz = Pn[b2 * 3 + 2] - Pn[a * 3 + 2];
+      const wx = Pn[c * 3] - Pn[a * 3], wy = Pn[c * 3 + 1] - Pn[a * 3 + 1], wz = Pn[c * 3 + 2] - Pn[a * 3 + 2];
+      const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+      for (const q of [a, b2, c]) { N[q * 3] += nx; N[q * 3 + 1] += ny; N[q * 3 + 2] += nz; }
+    }
+    const buf = Buffer.alloc(8 + nv * 36 + I.length * 2);
+    buf.writeInt32LE(nv, 0); buf.writeInt32LE(I.length, 4);
+    for (let i = 0; i < nv; i++) {
+      const L = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1;
+      [Pn[i * 3], Pn[i * 3 + 1], Pn[i * 3 + 2], N[i * 3] / L, N[i * 3 + 1] / L, N[i * 3 + 2] / L, 0, Gs[i], 0]
+        .forEach((x, j2) => buf.writeFloatLE(x, 8 + i * 36 + j2 * 4));
+    }
+    I.forEach((x, j2) => buf.writeUInt16LE(x, 8 + nv * 36 + j2 * 2));
+    fs.writeFileSync(path.join(ROOT, 'models', 'car.mesh'), buf);
+    console.log('car.mesh', nv, 'points', I.length / 3, 'triangles (from', I0.length / 3, ')');
+  }
 } finally { await b.close(); server.close(); }

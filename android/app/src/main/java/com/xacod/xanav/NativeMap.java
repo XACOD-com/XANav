@@ -102,10 +102,12 @@ class NativeMap {
                 .rotateGesturesEnabled(true).tiltGesturesEnabled(false).maxZoomPreference(22);
         view = new MapView(c, o);
         parent.addView(view, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        try { gl = new CarGL(c); parent.addView(gl, 1, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)); }
+        catch (Throwable e) { gl = null; MainActivity.logStatic("3D car view: " + e); }
         carImg = new android.widget.ImageView(c);
         carImg.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         int cs = Math.round(CAR_DP * density);
-        parent.addView(carImg, 1, new FrameLayout.LayoutParams(cs, cs));
+        parent.addView(carImg, gl != null ? 2 : 1, new FrameLayout.LayoutParams(cs, cs));
         carImg.setVisibility(android.view.View.INVISIBLE);
         view.onCreate(null);
         view.getMapAsync(m -> {
@@ -416,7 +418,19 @@ class NativeMap {
     private void frame(double dt) {
         if (map == null) return;
         double[] p = current(android.os.SystemClock.uptimeMillis()); if (p == null) return;
-        trimRoute(p[0], p[1]);
+        if (rX != null && rX.length > 1) {                               // navigating: the car rides exactly on the route line,
+            double along = snapAlong(p[0], p[1]);                         // facing along it (no sliding sideways like on skis)
+            double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
+            trimRouteAt(along);
+        } else if (lastP != null) {                                       // free drive: face the way it actually moves
+            double kx = Math.cos(Math.toRadians(p[1])) * 111320, dx = (p[0] - lastP[0]) * kx, dy = (p[1] - lastP[1]) * 110540;
+            if (dx * dx + dy * dy > 0.0004) p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+            else if (!Double.isNaN(carH)) p[2] = carH;
+        }
+        lastP = new double[]{ p[0], p[1] };
+        double dh = ((p[2] - (Double.isNaN(carH) ? p[2] : carH)) % 360 + 540) % 360 - 180;
+        carH = Double.isNaN(carH) ? p[2] : (carH + dh * (1 - Math.exp(-dt * 7)) + 360) % 360;   // turns like a car, not in steps
+        p[2] = carH;
         boolean north = tiltT < 1;                                   // 2D: north up
         int w = view.getWidth(), h = view.getHeight();
         float cx = pad[0] + (w - pad[0] - pad[2]) / 2f, cy = pad[1] + (h - pad[1] - pad[3]) / 2f;
@@ -443,13 +457,20 @@ class NativeMap {
             rot = carUpright ? 0f : (float) (p[2] - map.getCameraPosition().bearing);
             zCur = map.getCameraPosition().zoom; tiltCur = map.getCameraPosition().tilt;
         }
+        if (gl != null && gl.ok) {                                   // the real 3D model, drawn natively
+            double relDeg = trackOn ? (north ? p[2] : ((p[2] - camB) % 360 + 540) % 360 - 180) : p[2] - map.getCameraPosition().bearing;
+            double ppm = 2 * Math.pow(2, zCur) / (156543.03 * Math.cos(Math.toRadians(p[1]))) * density * 1.5;
+            gl.update(cx, cy, (float) relDeg, (float) (Double.isNaN(tiltCur) ? 0 : tiltCur), (float) ppm);
+            if (carImg.getVisibility() == android.view.View.VISIBLE) carImg.setVisibility(android.view.View.INVISIBLE);
+            return;
+        }
         carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
     }
+    private double[] lastP; private double carH = Double.NaN;
+    private CarGL gl;
 
     private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;
-    private void trimRoute(double lng, double lat) {
-        if (rX == null || style == null || rX.length < 2) return;
-        long now = android.os.SystemClock.uptimeMillis(); if (now - lastLineAt < 33) return; lastLineAt = now;
+    private double snapAlong(double lng, double lat) {
         double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540, best = 1e18, along = 0;
         int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 80);
         for (int i = from; i < to; i++) {
@@ -458,6 +479,22 @@ class NativeMap {
             double qx = ax + dx * t, qy = ay + dy * t, dist = qx * qx + qy * qy;
             if (dist < best) { best = dist; rIdx = i; along = rD[i] + (rD[i + 1] - rD[i]) * t; }
         }
+        return along;
+    }
+    private double[] posAt(double dist) {
+        dist = Math.max(0, Math.min(rD[rD.length - 1], dist));
+        int i = 0; while (i < rD.length - 2 && rD[i + 1] < dist) i++;
+        double seg = rD[i + 1] - rD[i], t = seg > 0 ? Math.max(0, Math.min(1, (dist - rD[i]) / seg)) : 0;
+        return new double[]{ rX[i] + (rX[i + 1] - rX[i]) * t, rY[i] + (rY[i + 1] - rY[i]) * t };
+    }
+    private double bearingAt(double dist) {                         // direction of the road around this point (smooth through corners)
+        double[] a = posAt(dist - 3), b = posAt(dist + 5);
+        double kx = Math.cos(Math.toRadians(a[1])) * 111320;
+        return (Math.toDegrees(Math.atan2((b[0] - a[0]) * kx, (b[1] - a[1]) * 110540)) + 360) % 360;
+    }
+    private void trimRouteAt(double along) {
+        if (rX == null || style == null || rX.length < 2) return;
+        long now = android.os.SystemClock.uptimeMillis(); if (now - lastLineAt < 33) return; lastLineAt = now;
         double a = Math.max(0, along - rBack), b = Math.min(rD[rD.length - 1], along + rAhead);
         StringBuilder sb = new StringBuilder("{\"type\":\"Feature\",\"properties\":{},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[");
         appendAt(sb, a);
@@ -506,8 +543,8 @@ class NativeMap {
 
     // ---------------------------------------------------------------- lifecycle
     void onStart() { view.onStart(); }
-    void onResume() { view.onResume(); }
-    void onPause() { view.onPause(); }
+    void onResume() { view.onResume(); if (gl != null) gl.onResume(); }
+    void onPause() { view.onPause(); if (gl != null) gl.onPause(); }
     void onStop() { view.onStop(); }
     void onLowMemory() { view.onLowMemory(); }
     void onDestroy() { view.onDestroy(); }

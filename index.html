@@ -349,6 +349,7 @@
   .mBtn svg { width: 3vh; height: 3vh; }
   .mBtn.main { width: 7.4vh; height: 7.4vh; }
   .mBtn.main svg { width: 3.6vh; height: 3.6vh; }
+  #signals { bottom: 15vh; z-index: 5; }                   /* turn signals above the bottom bar */
   #update { bottom: 14vh; }
   #mapdl { bottom: 25vh; }
   #credit { bottom: 14vh; }
@@ -1242,6 +1243,111 @@ const carIcon = {
   },
 };
 window.__carIcon = carIcon;   // tools/make_car_icons.mjs
+// build tool: the car at full detail as plain arrays (welded seams, glass mask), simplified later in node by meshoptimizer
+window.__exportCarRaw = async () => {
+  const model = await loadCarModel(); if (!model) return null;
+  const root = normalizeModel(model.clone(true)); root.updateMatrixWorld(true);
+  const cells = new Map(), P = [], G = [], Gn = [], I = []; const v = new THREE.Vector3(), q = 0.003;   // 3 mm weld closes seams
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry, pos = g.attributes.position, nrm = g.attributes.normal, idx = g.index, ids = new Int32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const objY = pos.getY(i), upN = nrm ? Math.abs(nrm.getY(i)) : 0;
+      const glass = ss(BELT_Y - 0.008, BELT_Y + 0.008, objY) * (1 - ss(ROOF_Y - 0.01, ROOF_Y + 0.01, objY)) * (1 - ss(0.78, 0.9, upN));
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const k = Math.round(v.x / q) + ',' + Math.round(v.y / q) + ',' + Math.round(v.z / q);
+      let id = cells.get(k); if (id === undefined) { id = P.length / 3; cells.set(k, id); P.push(v.x, v.y, v.z); G.push(0); Gn.push(0); }
+      G[id] += glass; Gn[id]++; ids[i] = id;
+    }
+    const n = idx ? idx.count : pos.count;
+    for (let t = 0; t < n; t += 3) { const a = ids[idx ? idx.getX(t) : t], b = ids[idx ? idx.getX(t + 1) : t + 1], c = ids[idx ? idx.getX(t + 2) : t + 2];
+      if (a !== b && b !== c && a !== c) I.push(a, b, c); }
+  });
+  const enc = arr => { const u8 = new Uint8Array(arr.buffer); let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
+  return { p: enc(new Float32Array(P)), g: enc(new Float32Array(G.map((x, i) => x / Gn[i]))), i: enc(new Uint32Array(I)) };
+};
+// build tool: the car as one simplified mesh with its colours baked in (models/car.mesh), drawn natively by the app
+window.__exportCarMesh = async (cell = 0.05) => {
+  const model = await loadCarModel(); if (!model) return null;
+  const root = normalizeModel(model.clone(true)); root.updateMatrixWorld(true);
+  const texCache = new Map();
+  const pixels = tex => {
+    if (!tex?.image) return null; if (texCache.has(tex)) return texCache.get(tex);
+    const im = tex.image, c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+    const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = { w: c.width, h: c.height, px: g.getImageData(0, 0, c.width, c.height).data };
+    texCache.set(tex, d); return d;
+  };
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const lin = v => Math.pow(v / 255, 2.2);
+  const cells = new Map(), reps = [], tris = new Set(), out = [];
+  const key = (x, y, z) => Math.round(x / cell) + ',' + Math.round(y / cell) + ',' + Math.round(z / cell);
+  const v = new THREE.Vector3();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry, pos = g.attributes.position, uv = g.attributes.uv, nrm = g.attributes.normal, idx = g.index;
+    const mats = [].concat(o.material), map = mats[0]?.map ? pixels(mats[0].map) : null;
+    const ids = new Int32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      // colour like the app's black-paint shader: white paint -> black, red lamps stay red, glass dark
+      let col = [0, 0, 0];
+      if (map && uv) {
+        const u = ((uv.getX(i) % 1) + 1) % 1, w = ((uv.getY(i) % 1) + 1) % 1;
+        const k = (Math.min(map.h - 1, Math.floor(w * map.h)) * map.w + Math.min(map.w - 1, Math.floor(u * map.w))) * 4;
+        const t = [lin(map.px[k]), lin(map.px[k + 1]), lin(map.px[k + 2])];
+        const l = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+        const red = ss(0.12, 0.25, t[0] - Math.max(t[1], t[2])), paint = ss(0.10, 0.30, l) * (1 - red);
+        const objY = pos.getY(i), upN = nrm ? Math.abs(nrm.getY(i)) : 0;
+        const glass = ss(BELT_Y - 0.008, BELT_Y + 0.008, objY) * (1 - ss(ROOF_Y - 0.01, ROOF_Y + 0.01, objY)) * (1 - ss(0.78, 0.9, upN)) * (1 - red);
+        col = [red, glass, 0];                                    // material mask: the app paints it (clean black, glass, red lamps)
+      }
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const kk = key(v.x, v.y, v.z); let id = cells.get(kk);
+      if (id === undefined) { id = reps.length; cells.set(kk, id); reps.push({ p: [0, 0, 0], c: [0, 0, 0], n: 0 }); }
+      const r = reps[id]; r.p[0] += v.x; r.p[1] += v.y; r.p[2] += v.z; r.c[0] += col[0]; r.c[1] += col[1]; r.c[2] += col[2]; r.n++;
+      ids[i] = id;
+    }
+    const n = idx ? idx.count : pos.count;
+    for (let t = 0; t < n; t += 3) {
+      const a = ids[idx ? idx.getX(t) : t], b = ids[idx ? idx.getX(t + 1) : t + 1], c = ids[idx ? idx.getX(t + 2) : t + 2];
+      if (a === b || b === c || a === c) continue;
+      const k2 = [a, b, c].sort((x, y) => x - y).join(); if (tris.has(k2)) continue; tris.add(k2); out.push(a, b, c);
+    }
+  });
+  // keep only used points, smooth normals from the faces
+  const used = new Map(), P = [], C = [], N = [];
+  const vid = id => { let u = used.get(id); if (u === undefined) { u = P.length / 3; used.set(id, u); const r = reps[id]; P.push(r.p[0] / r.n, r.p[1] / r.n, r.p[2] / r.n); C.push(r.c[0] / r.n, r.c[1] / r.n, r.c[2] / r.n); N.push(0, 0, 0); } return u; };
+  const I = out.map(vid);
+  {                                                              // the scan is lumpy: 3 passes of gentle smoothing
+    const nv0 = P.length / 3, nb = Array.from({ length: nv0 }, () => new Set());
+    for (let t = 0; t < I.length; t += 3) { const [a, b, c] = [I[t], I[t + 1], I[t + 2]]; nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b); }
+    for (let it = 0; it < 3; it++) {
+      const Q = P.slice();
+      for (let i = 0; i < nv0; i++) { if (!nb[i].size) continue; let x = 0, y = 0, z = 0; for (const j of nb[i]) { x += P[j * 3]; y += P[j * 3 + 1]; z += P[j * 3 + 2]; }
+        const n = nb[i].size; Q[i * 3] = P[i * 3] * 0.5 + x / n * 0.5; Q[i * 3 + 1] = P[i * 3 + 1] * 0.5 + y / n * 0.5; Q[i * 3 + 2] = P[i * 3 + 2] * 0.5 + z / n * 0.5; }
+      P.splice(0, P.length, ...Q);
+    }
+  }
+  for (let t = 0; t < I.length; t += 3) {
+    const [a, b, c] = [I[t], I[t + 1], I[t + 2]];
+    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+    const wx = P[c * 3] - P[a * 3], wy = P[c * 3 + 1] - P[a * 3 + 1], wz = P[c * 3 + 2] - P[a * 3 + 2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    for (const q of [a, b, c]) { N[q * 3] += nx; N[q * 3 + 1] += ny; N[q * 3 + 2] += nz; }
+  }
+  const nv = P.length / 3;
+  if (nv > 65535) return { tooMany: nv };
+  const buf = new ArrayBuffer(8 + nv * 36 + I.length * 2), dv = new DataView(buf);
+  dv.setInt32(0, nv, true); dv.setInt32(4, I.length, true);
+  for (let i = 0; i < nv; i++) {
+    let nx = N[i * 3], ny = N[i * 3 + 1], nz = N[i * 3 + 2]; const L = Math.hypot(nx, ny, nz) || 1;
+    const vals = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2], nx / L, ny / L, nz / L, C[i * 3], C[i * 3 + 1], C[i * 3 + 2]];
+    vals.forEach((x, j) => dv.setFloat32(8 + i * 36 + j * 4, x, true));
+  }
+  I.forEach((x, j) => dv.setUint16(8 + nv * 36 + j * 2, x, true));
+  let bin = ''; const u8 = new Uint8Array(buf); for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+  return { b64: btoa(bin), verts: nv, tris: I.length / 3 };
+};
 // what changes the car's look besides its angle: lights, turn signal blink, the model arriving
 const lightsKey = () => [night, signalOn, signal, carOverlay.group ? carOverlay.group.children.length : 0].join('|');
 // the 3D car above the native map: its own small three.js canvas, placed on the car's spot every frame
