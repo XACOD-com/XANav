@@ -1263,7 +1263,37 @@ window.__exportCarFull = async () => {
   });
   const enc = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
   let png = null;
-  if (tex?.image) { const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; c.getContext('2d').drawImage(tex.image, 0, 0, S, S); png = c.toDataURL('image/png').split(',')[1]; }
+  if (tex?.image) {
+    // bake the final paint into a clean texture: the scan's speckles (white dots in the paint, dark dots elsewhere) are
+    // averaged out first, then white paint -> black, red lamps -> red, the rest dark — no salt-and-pepper "dead pixels"
+    const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d');
+    g.drawImage(tex.image, 0, 0, S, S); const im = g.getImageData(0, 0, S, S), d = im.data;
+    const lin = new Float32Array(S * S * 3);
+    for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) lin[i * 3 + k] = Math.pow(d[i * 4 + k] / 255, 2.2);
+    const blur = (src, ch, R) => {                     // box blur via summed-area table
+      const W = S + 1, sat = new Float64Array(W * W * ch), out = new Float32Array(S * S * ch);
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) for (let k = 0; k < ch; k++)
+        sat[((y + 1) * W + x + 1) * ch + k] = src[(y * S + x) * ch + k] + sat[(y * W + x + 1) * ch + k] + sat[((y + 1) * W + x) * ch + k] - sat[(y * W + x) * ch + k];
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const x0 = Math.max(0, x - R), x1 = Math.min(S, x + R + 1), y0 = Math.max(0, y - R), y1 = Math.min(S, y + R + 1), A = (x1 - x0) * (y1 - y0);
+        for (let k = 0; k < ch; k++) out[(y * S + x) * ch + k] = (sat[(y1 * W + x1) * ch + k] - sat[(y0 * W + x1) * ch + k] - sat[(y1 * W + x0) * ch + k] + sat[(y0 * W + x0) * ch + k]) / A;
+      }
+      return out;
+    };
+    const b2 = blur(lin, 3, 2), b6 = blur(lin, 3, 6);
+    const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    for (let i = 0; i < S * S; i++) {
+      const t = [b2[i * 3], b2[i * 3 + 1], b2[i * 3 + 2]], w = [b6[i * 3], b6[i * 3 + 1], b6[i * 3 + 2]];
+      const lw = 0.2126 * w[0] + 0.7152 * w[1] + 0.0722 * w[2], l = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+      const red = ss(0.12, 0.25, t[0] - Math.max(t[1], t[2])), paint = ss(0.08, 0.22, lw) * (1 - red);
+      const rest = [0, 1, 2].map(k => (l + (t[k] - l) * red) * (0.25 + 0.4 * red));   // glass / trim: dark like the real car
+      // the owner's car is black all over: everything except the red lamps becomes one clean black (no grey patches, no dots)
+      const lamp = ss(0.2, 0.6, red) * ss(0.02, 0.06, t[0]);
+      for (let k = 0; k < 3; k++) d[i * 4 + k] = Math.round(255 * Math.pow(0.012 + ([0.5, 0.03, 0.03][k] - 0.012) * lamp, 1 / 2.2));
+      d[i * 4 + 3] = 255;
+    }
+    g.putImageData(im, 0, 0); png = c.toDataURL('image/png').split(',')[1];
+  }
   return { mesh: enc(new Uint8Array(new Float32Array(F).buffer)), verts: F.length / 9, png, flipY: tex ? tex.flipY : false };
 };
 // build tool: the car at full detail as plain arrays (welded seams, glass mask), simplified later in node by meshoptimizer
