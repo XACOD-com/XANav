@@ -54,6 +54,8 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
     // The drawing thread takes these five together once per picture. Read one by one they could change half-way (2D <-> 3D
     // zooms fast), and the body was then drawn at another size than the black backing under it: two cars inside each other.
     private volatile float[] next, nextRib;
+    private volatile int ribWant = 0x3c85f7; private final float[] ribCol = { 0.235f, 0.52f, 0.97f };
+    void ribbonColor(int rgb) { ribWant = rgb; }
     private int ribProg; private FloatBuffer ribBuf;
     /** ribbon: the blue way ahead, triangle strip of x, y (screen px), alpha; null = none */
     void update(float cx, float cy, float relDeg, float tiltDeg, float pxPerMetre, float[] ribbon) {
@@ -66,8 +68,8 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final String VS =
         "attribute vec3 aP; attribute vec3 aN; attribute vec2 aT; attribute float aY;\n" +
         "uniform vec2 uC; uniform vec2 uS; uniform float uK; uniform vec2 uR; uniform vec2 uT;\n" +
-        "varying vec3 vN; varying vec2 vG; varying vec2 vT; varying float vY; varying float vUp;\n" +
-        "void main() {\n" +
+        "varying vec3 vN; varying vec2 vG; varying vec2 vT; varying float vY; varying float vUp; varying vec3 vP;\n" +
+        "void main() {\n  vP = aP;\n" +
         "  float x = aP.x * uR.x - aP.z * uR.y, z = aP.x * uR.y + aP.z * uR.x;\n" +
         "  vN = vec3(aN.x * uR.x - aN.z * uR.y, aN.y, aN.x * uR.y + aN.z * uR.x);\n" +
         "  float sy = z * uT.x - aP.y * uT.y, d = aP.y * uT.x + z * uT.y;\n" +
@@ -78,11 +80,16 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
     // the app's original black-paint look: the scan's white paint -> black, red lamps stay red, tinted glass band
     private static final String FS =
         "precision mediump float;\n" +
-        "varying vec3 vN; varying vec2 vT; varying float vY; varying float vUp;\n" +
+        "varying vec3 vN; varying vec3 vP;\n" +
         "uniform sampler2D uTex; uniform vec3 uL; uniform vec3 uH; uniform vec3 uV;\n" +
         "void main() {\n" +
-        "  vec3 col = pow(texture2D(uTex, vT).rgb, vec3(2.2));\n" +          // clean baked paint (made at build time)
-        "  float red = smoothstep(0.12, 0.2, col.r - max(col.g, col.b));\n" +
+        // tail lamps by their place on the car, mirrored: left and right are exactly the same (the scan's two lamps were not)
+        "  float x = abs(vP.x), y = vP.y;\n" +
+        "  float xi = y > 1.08 ? 0.68 + (y - 1.08) * 0.233 : 0.60 + (y - 0.95) * 0.615, xo = min(0.838, 0.66 + (y - 0.95) * 1.95);\n" +
+        "  float lamp = smoothstep(0.94, 0.955, y) * (1.0 - smoothstep(1.222, 1.237, y)) * smoothstep(xi - 0.007, xi + 0.007, x) * (1.0 - smoothstep(xo - 0.007, xo + 0.007, x));\n" +
+        "  float low = smoothstep(0.638, 0.648, y) * (1.0 - smoothstep(0.672, 0.682, y)) * smoothstep(0.575, 0.585, x) * (1.0 - smoothstep(0.715, 0.725, x));\n" +
+        "  float red = max(lamp, low) * step(1.7, vP.z);\n" +
+        "  vec3 col = mix(vec3(0.0116), vec3(0.5, 0.03, 0.03), red);\n" +
         // one black for the whole car (roof, sides, back, windows); only a soft shape, the same on the left and the right
         "  vec3 n = normalize(vN);\n" +
         "  float up = 0.5 + 0.5 * n.y, edge = 1.0 - max(dot(n, uV), 0.0), sp = pow(max(dot(n, uH), 0.0), 24.0);\n" +
@@ -152,7 +159,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override public void onSurfaceCreated(GL10 unused, EGLConfig cfg) {
         try {
             ribProg = program("attribute vec3 aR; uniform vec2 uS; varying float vA; void main() { vA = aR.z; gl_Position = vec4(aR.x / uS.x * 2.0 - 1.0, 1.0 - aR.y / uS.y * 2.0, 0.0, 1.0); }",
-                    "precision mediump float; varying float vA; void main() { gl_FragColor = vec4(vec3(0.235, 0.52, 0.97) * vA, vA); }");
+                    "precision mediump float; varying float vA; uniform vec3 uCol; void main() { gl_FragColor = vec4(uCol * vA, vA); }");
             prog = program(VS, FS); shadowProg = program(VS, FS_SHADOW);
             byte[] d = read(ctx.getAssets().open("web/models/car.mesh"));
             ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
@@ -258,6 +265,9 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
             GLES20.glUseProgram(ribProg); GLES20.glUniform2f(GLES20.glGetUniformLocation(ribProg, "uS"), sw, sh);
             GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_CULL_FACE); GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            int want = ribWant;                                        // the colour glides over about a second, no hard switch
+            for (int i = 0; i < 3; i++) ribCol[i] += (((want >> (16 - 8 * i)) & 255) / 255f - ribCol[i]) * 0.05f;
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(ribProg, "uCol"), ribCol[0], ribCol[1], ribCol[2]);
             int ra = GLES20.glGetAttribLocation(ribProg, "aR"); GLES20.glEnableVertexAttribArray(ra);
             GLES20.glVertexAttribPointer(ra, 3, GLES20.GL_FLOAT, false, 12, ribBuf);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, rib.length / 3); GLES20.glDisableVertexAttribArray(ra);

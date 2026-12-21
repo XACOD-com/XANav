@@ -22,6 +22,10 @@ class CarBus {
     static final String[] TOPICS = { "CanbusModule.data", "CanbusModule.selectId", "CanbusModule.canboxVersion", "CanbusModule.checkid",
             "AppsModule.hostBackcar", "McuModule.accStatus", "SettingsModule.frontRadarEnable", "CanbusModule.cameraMode" };
 
+    /** what the unit's own player tells the car service about the song (its Bluetooth music has no Android media session) */
+    static final String[] MUSIC = { "AudioPolicyModule.sendPlayInfo", "BtModule.btMusicState" };
+    private final String[] topics;
+
     interface Listener { void onTopic(String id, Bundle b); }
 
     private final Context ctx;
@@ -43,7 +47,8 @@ class CarBus {
         }
     };
 
-    CarBus(Context c) { ctx = c; }
+    CarBus(Context c) { this(c, TOPICS); }
+    CarBus(Context c, String[] topics) { ctx = c; this.topics = topics; }
 
     /** the car service's binder, from its provider (null if this unit has no such service) */
     synchronized IBinder remote() {
@@ -63,7 +68,7 @@ class CarBus {
         IBinder r = remote(); if (r == null) return false;
         Parcel d = Parcel.obtain(), rep = Parcel.obtain();
         try {
-            d.writeInterfaceToken(SVC); d.writeStringArray(TOPICS); d.writeStrongBinder(callback); d.writeInt(0);
+            d.writeInterfaceToken(SVC); d.writeStringArray(topics); d.writeStrongBinder(callback); d.writeInt(0);
             r.transact(3, d, rep, 0); rep.readException();
             MainActivity.logStatic("carbus: listening to the car service");
             return true;
@@ -74,7 +79,7 @@ class CarBus {
     void stop() {
         IBinder r = remote; if (r == null) return;
         Parcel d = Parcel.obtain(), rep = Parcel.obtain();
-        try { d.writeInterfaceToken(SVC); d.writeStringArray(TOPICS); d.writeStrongBinder(callback); r.transact(4, d, rep, 0); rep.readException(); }
+        try { d.writeInterfaceToken(SVC); d.writeStringArray(topics); d.writeStrongBinder(callback); r.transact(4, d, rep, 0); rep.readException(); }
         catch (Throwable ignored) { } finally { d.recycle(); rep.recycle(); }
         listener = null;
     }
@@ -89,6 +94,25 @@ class CarBus {
             return rep.readInt() != 0 ? Bundle.CREATOR.createFromParcel(rep) : null;
         } catch (Throwable e) { return null; }
         finally { d.recycle(); rep.recycle(); }
+    }
+
+    /** song title and artist from a message whose fields we only know by meaning: {title, artist}, title null when there is none */
+    static String[] song(Bundle b) {
+        String[] r = new String[2];
+        try { b.setClassLoader(CarBus.class.getClassLoader()); for (String k : b.keySet()) if (!"id".equals(k)) field(k, b.get(k), r, 0); }
+        catch (Throwable e) { MainActivity.logStatic("song info: " + e); }
+        return r;
+    }
+    private static void field(String k, Object v, String[] r, int deep) throws Exception {
+        if (v == null || deep > 3) return;
+        if (v instanceof Bundle) { for (String q : ((Bundle) v).keySet()) field(q, ((Bundle) v).get(q), r, deep + 1); return; }
+        if (v instanceof JSONObject) { for (java.util.Iterator<String> i = ((JSONObject) v).keys(); i.hasNext(); ) { String q = i.next(); field(q, ((JSONObject) v).opt(q), r, deep + 1); } return; }
+        if (!(v instanceof CharSequence)) return;
+        String t = v.toString().trim(); if (t.isEmpty() || "null".equals(t)) return;
+        if (t.startsWith("{")) { field(k, new JSONObject(t), r, deep + 1); return; }
+        String n = k.toLowerCase(java.util.Locale.ROOT);
+        if (n.contains("artist") || n.contains("singer") || n.contains("author")) { if (r[1] == null) r[1] = t; }
+        else if ((n.contains("title") || n.contains("song") || n.contains("track") || n.equals("name") || n.contains("musicname")) && !t.matches("[0-9.:/ ]+")) { if (r[0] == null) r[0] = t; }
     }
 
     static String hex(byte[] b) { StringBuilder s = new StringBuilder(); if (b != null) for (byte x : b) s.append(String.format("%02X ", x)); return s.toString().trim(); }

@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
         android.content.IntentFilter mf = new android.content.IntentFilter();
         for (String a : META_ACTIONS) mf.addAction(a);
         try { registerReceiver(metaReceiver, mf); } catch (Exception ignored) { }
-        connectBluetoothMusic();
+        ui.postDelayed(musicWatch, 5000);
         root.addView(web, new android.widget.FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         hideSystemBars();
@@ -358,7 +358,7 @@ public class MainActivity extends Activity {
     private final MediaController.Callback mediaCb = new MediaController.Callback() {
         @Override public void onMetadataChanged(MediaMetadata m) { pushMedia(); }
         @Override public void onPlaybackStateChanged(PlaybackState s) { pushMedia(); }
-        @Override public void onSessionDestroyed() { current = null; pushMedia(); }
+        @Override public void onSessionDestroyed() { current = null; btOk = false; btSession = null; pushMedia(); }
     };
 
     private void onSessions(List<MediaController> list) {
@@ -420,10 +420,49 @@ public class MainActivity extends Activity {
     }
 
     // the head unit's Bluetooth music service (A2DP sink) has its own media session: connect to it directly
-    private android.media.browse.MediaBrowser btBrowser;
+    private android.media.browse.MediaBrowser btBrowser; private MediaController btSession; private boolean btOk;
+    // every 3 s: is the unit playing Bluetooth music, and are both ways to its song connected? (the phone often connects after XANav opens)
+    private CarBus musicBus; private boolean busOk, btPlaying; private int watchN, quietN; private String lastRaw = "";
+    private final Runnable musicWatch = new Runnable() {
+        @Override public void run() {
+            try {
+                if (!busOk && watchN % 10 == 0) {
+                    if (musicBus == null) musicBus = new CarBus(MainActivity.this, CarBus.MUSIC);
+                    busOk = musicBus.listen((topic, b) -> ui.post(() -> onUnitSong(topic, b)));
+                    if (busOk) for (String t : CarBus.MUSIC) { Bundle b = musicBus.get(t); if (b != null) onUnitSong(t, b); }
+                } else if (busOk && !musicBus.available()) busOk = false;
+                boolean on = "true".equals(prop("sys.btmusic"));
+                if (!btOk && (on || watchN % 10 == 0)) connectBluetoothMusic();
+                if (on != btPlaying) {
+                    btPlaying = on; log("bluetooth music " + (on ? "on" : "off"));
+                    if (on && !"Bluetooth".equals(fbSource)) { fbTitle = null; fbArtist = null; }
+                    if (on) { fbSource = "Bluetooth"; fbAt = System.currentTimeMillis(); if (busOk) for (String t : CarBus.MUSIC) { Bundle b = musicBus.get(t); if (b != null) onUnitSong(t, b); } }
+                    if ("Bluetooth".equals(fbSource)) fbPlaying = on;
+                    pushMedia();
+                }
+            } catch (Throwable e) { log("music watch: " + e); }
+            // a song of the unit's own player (USB, not Bluetooth): silent for 6 s = stopped
+            boolean sound = ((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).isMusicActive(); quietN = sound ? 0 : quietN + 1;
+            if (!btPlaying && "car service".equals(fbVia) && fbPlaying != (quietN < 2)) { fbPlaying = quietN < 2; pushMedia(); }
+            watchN++; if (!isFinishing()) ui.postDelayed(this, 3000);
+        }
+    };
+    private static String prop(String k) {
+        try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, k); } catch (Throwable e) { return ""; }
+    }
+    /** the unit's own player told the car service about its song */
+    void onUnitSong(String topic, Bundle b) {
+        String[] s = CarBus.song(b); String raw = topic + " " + CarBus.toJson(b);
+        if (raw.length() > 400) raw = raw.substring(0, 400);
+        String shape = raw.replaceAll("[0-9]+", "#"); if (!shape.equals(lastRaw)) { lastRaw = shape; log("unit player: " + raw); }   // progress ticks are not logged
+        if (s[0] == null || (s[0].equals(fbTitle) && java.util.Objects.equals(s[1], fbArtist))) return;
+        fbTitle = s[0]; fbArtist = s[1]; fbSource = "true".equals(prop("sys.btmusic")) ? "Bluetooth" : "Music"; fbVia = "car service"; fbPlaying = true; fbAt = System.currentTimeMillis();
+        pushMedia();
+    }
     void connectBluetoothMusic() {
-        if (btBrowser != null) return;
+        if (btOk) return;
         try {
+            if (btBrowser != null) { try { btBrowser.disconnect(); } catch (Exception ignored) { } }
             btBrowser = new android.media.browse.MediaBrowser(this,
                     new android.content.ComponentName("com.android.bluetooth", "com.android.bluetooth.a2dpsink.mbs.A2dpMediaBrowserService"),
                     new android.media.browse.MediaBrowser.ConnectionCallback() {
@@ -431,10 +470,11 @@ public class MainActivity extends Activity {
                             try {
                                 MediaController c = new MediaController(MainActivity.this, btBrowser.getSessionToken());
                                 log("bluetooth music session connected");
-                                if (current == null) { current = c; current.registerCallback(mediaCb, ui); pushMedia(); }
+                                btSession = c; btOk = true; c.registerCallback(mediaCb, ui); pushMedia();
                             } catch (Exception e) { log("bt music: " + e); }
                         }
-                        @Override public void onConnectionFailed() { log("bluetooth music service: not available"); }
+                        @Override public void onConnectionFailed() { if (watchN < 2) log("bluetooth music service: not available"); }
+                        @Override public void onConnectionSuspended() { btOk = false; btSession = null; }
                     }, null);
             btBrowser.connect();
         } catch (Exception e) { log("bt music: " + e); btBrowser = null; }
@@ -534,7 +574,10 @@ public class MainActivity extends Activity {
 
     private void pushFallback() {
         try {
-            if (fbTitle == null || System.currentTimeMillis() - fbAt > 30 * 60 * 1000) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
+            if (btPlaying && fbTitle == null) {                  // it plays, but this phone / player sends no song name (yet)
+                js("window.setNowPlaying&&setNowPlaying({title:'Bluetooth music',source:'Bluetooth'});window.setMusicPlaying&&setMusicPlaying(true)"); return;
+            }
+            if (fbTitle == null || !btPlaying && System.currentTimeMillis() - fbAt > 30 * 60 * 1000) { js("window.setNowPlaying&&setNowPlaying({})"); return; }
             JSONObject o = new JSONObject();
             o.put("title", fbTitle); if (fbArtist != null) o.put("artist", fbArtist); o.put("source", fbSource == null ? "Music" : fbSource);
             boolean playingNow = fbPlaying;
@@ -555,12 +598,24 @@ public class MainActivity extends Activity {
                  .append(" title ").append(m == null ? "-" : m.getString(MediaMetadata.METADATA_KEY_TITLE)).append('\n');
             } else b.append("sessions: not started\n");
         } catch (Exception e) { b.append("sessions: ").append(e).append('\n'); }
+        b.append("bluetooth music: ").append(btPlaying ? "playing" : "off").append(" · session ").append(btOk ? "yes" : "no").append(" · car service ").append(busOk ? "yes" : "no")
+         .append(" · last: ").append(lastRaw).append('\n');
         b.append("showing: ").append(current != null ? "session " + current.getPackageName() : fbTitle != null ? fbVia + " · " + fbTitle : "nothing");
         return b.toString();
     }
 
+    private static boolean plays(MediaController c) { return c != null && c.getPlaybackState() != null && c.getPlaybackState().getState() == PlaybackState.STATE_PLAYING; }
     private void pushMedia() {
         try {
+            if (!plays(current)) {                               // an open but silent player must not hide the music that really plays
+                if (btSession != null && btSession != current && (plays(btSession) || btPlaying) && btSession.getMetadata() != null
+                        && firstText(btSession.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE)) != null) {
+                    MediaMetadata bm = btSession.getMetadata();
+                    fbTitle = firstText(bm.getString(MediaMetadata.METADATA_KEY_TITLE)); fbArtist = bm.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    fbSource = "Bluetooth"; fbVia = "bluetooth session"; fbPlaying = true; fbAt = System.currentTimeMillis();
+                }
+                if (btPlaying || (fbPlaying && fbTitle != null && fbVia != null && (fbVia.startsWith("blue") || fbVia.startsWith("car service")))) { pushFallback(); return; }
+            }
             MediaMetadata m = current == null ? null : current.getMetadata();
             String title = m == null ? null : firstText(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
                     m.getDescription() == null || m.getDescription().getTitle() == null ? null : m.getDescription().getTitle().toString());
@@ -661,8 +716,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
         @JavascriptInterface public void media(String action) {
             ui.post(() -> {
-                if (current == null) return;
-                MediaController.TransportControls t = current.getTransportControls();
+                MediaController c = plays(current) ? current : btSession != null && (btPlaying || current == null) ? btSession : btPlaying ? null : current;
+                if (c == null) {                                    // Bluetooth without a session: the same keys as on the steering wheel
+                    int k = "next".equals(action) ? 87 : "previous".equals(action) ? 88 : "play".equals(action) ? 126 : 127;
+                    android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(0, k)); am.dispatchMediaKeyEvent(new android.view.KeyEvent(1, k)); return;
+                }
+                MediaController.TransportControls t = c.getTransportControls();
                 switch (action) {
                     case "play": t.play(); break;
                     case "pause": t.pause(); break;
@@ -711,6 +771,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        ui.removeCallbacks(musicWatch); if (musicBus != null) musicBus.stop(); if (btBrowser != null) try { btBrowser.disconnect(); } catch (Exception ignored) { }
         if (live != null) live.stop();
         if (diag != null) diag.record(false);
         try { unregisterReceiver(metaReceiver); } catch (Exception ignored) { }

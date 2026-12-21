@@ -991,6 +991,7 @@ class NativeMapProxy {
   async loadStyle(url) {
     try {
       const st = await (await fetch(url)).json();
+      st.transition = { duration: 1500, delay: 0 };               // paint changes (small streets) fade
       this.style = st; this.ready = false;
       this.fire('styledata'); this.fire('style.load');           // the page tunes colours / widths and adds its layers to the JSON
       this.push();
@@ -1547,7 +1548,7 @@ setInterval(() => {
   loadRoads(car.pos); const s = snapRoad(car.pos, null, 20); if (!s) return;
   const small = !/^(motorway|trunk|primary|secondary|tertiary)$/.test(s.cls);
   smallVotes = small === onSmallRoad ? 0 : smallVotes + 1;             // three times in a row: really changed road
-  if (smallVotes >= 3) { smallVotes = 0; onSmallRoad = small; applyRoadMode(); }
+  if (smallVotes >= (small ? 3 : 12)) { smallVotes = 0; onSmallRoad = small; applyRoadMode(); }   // leaving: only once the small street is far behind
 }, 1500);
 function applyRoadMode() {
   if (!NATIVE || !map.getStyle()) return;
@@ -1555,11 +1556,11 @@ function applyRoadMode() {
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
     // navigating: only the route's road (+ short pieces of the crossing roads at the next turns); otherwise main roads
-    const show = mode === 'all' || (mode === 'main' && MAIN_ROAD.test(l.id));
-    map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
+    map.setLayoutProperty(l.id, 'visibility', mode === 'route' ? 'none' : 'visible');
+    if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
   for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', mode === 'route' ? 'none' : 'visible');
-  if (map.getLayer('xa-free-small')) map.setLayoutProperty('xa-free-small', 'visibility', mode === 'all' ? 'visible' : 'none');
+  if (map.getLayer('xa-free-small')) { map.setLayoutProperty('xa-free-small', 'visibility', mode === 'route' ? 'none' : 'visible'); map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0); }
   roadMode = mode;
 }
 // Tesla-like palettes for the native map (dark: charcoal ground, grey roads; light: pale grey ground, white roads; blue route)
@@ -1665,8 +1666,9 @@ let kindsAt = null;
 function refineKinds() {                          // read the real road type off the map around the car (~350 m), every 120 m
   const r = nav.route; if (!NATIVE || !r || (kindsAt && kindsAt.r === r && kindsAt.n > 0 && Math.abs(nav.traveled - kindsAt.at) < 120)) return;
   if (kindsAt && kindsAt.r === r && performance.now() - kindsAt.t < 3000) return;
+  const first = !(kindsAt && kindsAt.r === r && kindsAt.n > 0);           // later only what is still out of view is re-shaped
   loadRoads(car.pos); const k = routeKinds(r); let n = 0, changed = false;
-  for (let i = Math.max(0, Math.floor((nav.traveled - 60) / 20)); i < k.length && i * 20 < nav.traveled + 350; i++) {
+  for (let i = Math.max(0, Math.floor((nav.traveled + (first ? -60 : 100)) / 20)); i < k.length && i * 20 < nav.traveled + 350; i++) {
     const q = pointAt(Math.min(r.total - 0.1, i * 20 + 0.1)), s = snapRoad(q.pos, q.bearing, 9); if (!s) continue;
     n++; const v = kindOfClass(s.cls, s.ramp); if (k[i] !== v) { k[i] = v; changed = true; }
   }
@@ -2115,6 +2117,28 @@ function trafficNow(d = new Date()) {
   if (day === 4) return peak ? 'mod' : busy ? 'mod' : 'light';
   return peak ? 'heavy' : busy ? 'mod' : 'light';
 }
+// Traffic from the car itself: its average speed (stops included) against what this kind of road normally allows. This is real,
+// so it wins over the guess from the hour. Needs 45 s on the same kind of road (90 s in the city: a red light is not traffic).
+const FREE_KMH = { big: 70, main: 35, ramp: 35, street: 20, alley: 12 };
+const flow = { kind: null, s: [], level: null };
+setInterval(() => {
+  if (nav.mode !== 'nav' || !nav.route || nav.sim || !gps.pos) { flow.s = []; flow.kind = null; flow.level = null; return; }
+  const kind = routeKinds(nav.route)[Math.floor(nav.traveled / 20)] || 'main', need = kind === 'big' ? 45 : 90;
+  if (kind !== flow.kind) { flow.kind = kind; flow.s = []; flow.level = null; }
+  flow.s.push((gps.speed || 0) * 3.6); if (flow.s.length > need) flow.s.shift();
+  if (flow.s.length < need) return;
+  const q = flow.s.reduce((a, b) => a + b, 0) / flow.s.length / FREE_KMH[kind];
+  flow.level = q < 0.3 ? 'heavy' : q < 0.55 ? 'mod' : 'light';
+}, 1000);
+// the traffic on the piece of road right in front of the car: the blue way ahead takes this colour (blue / orange / red)
+function trafficAhead() {
+  if (flow.level) return flow.level;
+  const st = nav.route.steps; let i = 0; while (i + 1 < st.length && st[i + 1].start <= nav.traveled + 10) i++;
+  const n = st[i].step.name; if (n) return streetTraffic(n);
+  const k = routeKinds(nav.route)[Math.floor(nav.traveled / 20)];                    // no street name: by the kind of road
+  return streetTraffic(k === 'big' ? 'بزرگراه' : k === 'main' ? 'خیابان' : '');
+}
+let sentTraffic = '';
 const TRAFFIC = { light: { label: 'Light', k: 1.0 }, mod: { label: 'Moderate', k: 1.35 }, heavy: { label: 'Heavy', k: 1.8 } };
 
 // ================= Weather (Open-Meteo, free, no key) =================
@@ -2300,26 +2324,37 @@ function nextStep() {
   for (let i = 0; i < s.length; i++) if (s[i].start > nav.traveled + 1) return i;
   return s.length - 1;
 }
-let stubsFor = -1;
-function updateStubs(ni) {                       // crossing roads at the next two turns (from the router's intersection data)
-  if (!NATIVE || ni === stubsFor) return; stubsFor = ni;
-  const feats = [], r = nav.route;
-  for (const k of [ni, ni + 1]) {
+let stubsFor = -1;                               // -1: start over (new route, new style)
+const stubs = { m: new Map(), at: 0 };
+// Crossing roads at the turns. They come in long before they can be seen, and a passed one stays until it is really out of
+// view behind the car (90 m), so nothing on the screen ever pops away.
+function updateStubs(ni) {
+  if (!NATIVE) return;
+  const now = performance.now(), r = nav.route; let changed = false;
+  if (stubsFor === -1) { stubs.m.clear(); stubs.at = 0; changed = true; }
+  if (stubsFor === ni && now - stubs.at < 1000) return;
+  stubsFor = ni; stubs.at = now;
+  for (let k = Math.max(0, ni - 1); k < r.steps.length && (k <= ni + 1 || r.steps[k].start < nav.traveled + 300); k++) {
     const st = r.steps[k]?.step; if (!st?.intersections) continue;
     for (const x of st.intersections.slice(0, 3)) {
       if (!x.location || !x.bearings) continue;
+      const id = x.location.join(); if (stubs.m.has(id) || (k < ni && dist(car.pos, x.location) > 90)) continue;
+      const lines = [];
       for (const [bi, b] of x.bearings.entries()) {
         if (bi === x.in || bi === x.out) continue;           // our own road is already there (and keeps its lane paint)
         const pts = [x.location]; for (let m = 8; m <= 32; m += 8) pts.push(offsetPos(x.location, b, m));
-        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } });
+        lines.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } });
       }
+      stubs.m.set(id, { p: x.location, k, lines }); changed = true;
     }
   }
-  map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: feats });
+  for (const [id, q] of stubs.m) if (q.k < ni && dist(car.pos, q.p) > 90) { stubs.m.delete(id); changed = true; }
+  if (changed) map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: [...stubs.m.values()].flatMap(q => q.lines) });
 }
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
   updateStubs(ni); refineKinds();
+  if (NATIVE) { const t = trafficAhead(); if (t !== sentTraffic) { sentTraffic = t; map.N.routeColor?.({ light: 0x3c85f7, mod: 0xf59e0b, heavy: 0xef4444 }[t]); } }
   $('turnIcon').innerHTML = arrowSVG(st);
   $('turnDist').textContent = fmtDist(toTurn);
   $('turnText').textContent = actionText(st);
@@ -2328,7 +2363,7 @@ function updateNavUI(now) {
   const after = r.steps[ni + 1];
   if (after && toTurn < 300 && after.start - r.steps[ni].start < 250) { $('then').style.display = 'block'; $('then').textContent = 'Then: ' + describe(after.step); }
   else $('then').style.display = 'none';
-  const tr = trafficNow(), left = Math.max(0, r.total - nav.traveled), secLeft = r.duration * (left / r.total) * TRAFFIC[tr].k;
+  const tr = flow.level || trafficNow(), left = Math.max(0, r.total - nav.traveled), secLeft = r.duration * (left / r.total) * TRAFFIC[tr].k;
   $('trafficVal').textContent = TRAFFIC[tr].label; $('trafficVal').className = tr;
   $('remDist').textContent = (left / 1000).toFixed(1);
   $('remTime').textContent = Math.ceil(secLeft / 60);
@@ -2349,7 +2384,7 @@ function updateNavUI(now) {
 map.on('style.load', () => {
   window.ld?.('style', 'ok', 'Map style', 'ready');
   safe('map colours', tuneStyle); if (backup.active) safe('backup map', addBackupLayer);
-  safe('route & car layers', addOverlays); safe('roads', () => { roadMode = ''; applyRoadMode(); }); safe('layout', setPad); safe('lite mode', applyLite);
+  safe('route & car layers', addOverlays); safe('roads', () => { roadMode = ''; stubsFor = -1; applyRoadMode(); }); safe('layout', setPad); safe('lite mode', applyLite);
 });
 
 function safe(what, fn) { try { fn(); } catch (e) { window.__xShowErr?.(what + ': ' + (e?.message || e)); } }

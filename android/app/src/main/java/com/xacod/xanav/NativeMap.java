@@ -230,6 +230,9 @@ class NativeMap {
             ui.post(() -> { rX = fx; rY = fy; rD = fd; rBack = fb; rAhead = fa; rIdx = 0; lastLine = ""; });
         }
 
+        /** colour of the way ahead (0xRRGGBB): blue, or the traffic's orange / red */
+        @JavascriptInterface public void routeColor(int rgb) { if (gl != null) gl.ribbonColor(rgb); }
+
         @JavascriptInterface public void carFrames(String pngBase64, int n) {
             Bitmap[] fr = null;
             if (pngBase64 != null && n > 0) try {
