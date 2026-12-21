@@ -32,18 +32,33 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         super(c);
         ctx = c;
         setEGLContextClientVersion(2);
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+        setEGLConfigChooser((egl, dpy) -> {                       // smooth edges (4x) where the unit can, else plain
+            for (int aa : new int[]{ 4, 0 }) {
+                int[] want = { 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3025, 16, 0x3040, 4, 0x3032, aa > 0 ? 1 : 0, 0x3031, aa, 0x3038 }, n = new int[1];
+                javax.microedition.khronos.egl.EGLConfig[] c1 = new javax.microedition.khronos.egl.EGLConfig[1];
+                if (egl.eglChooseConfig(dpy, want, c1, 1, n) && n[0] > 0) { MainActivity.logStatic("3D car edges: " + aa + "x"); return c1[0]; }
+            }
+            throw new IllegalArgumentException("no display setup for the 3D car");
+        });
         getHolder().setFormat(PixelFormat.TRANSLUCENT);
         setZOrderMediaOverlay(true);            // above the map's surface, below the page
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
     }
 
+    volatile boolean failed;
+    private float spinNow, steerNow;
     private volatile float spin, steer;                       // wheel roll angle (rad) and front steering (rad)
     void wheelsState(float spinRad, float steerRad) { spin = spinRad; steer = steerRad; }
 
-    void update(float cx, float cy, float relDeg, float tiltDeg, float pxPerMetre) {
-        this.cx = cx; this.cy = cy; this.rel = relDeg; this.tilt = tiltDeg; this.k = pxPerMetre; this.show = true;
+    // The drawing thread takes these five together once per picture. Read one by one they could change half-way (2D <-> 3D
+    // zooms fast), and the body was then drawn at another size than the black backing under it: two cars inside each other.
+    private volatile float[] next, nextRib;
+    private int ribProg; private FloatBuffer ribBuf;
+    /** ribbon: the blue way ahead, triangle strip of x, y (screen px), alpha; null = none */
+    void update(float cx, float cy, float relDeg, float tiltDeg, float pxPerMetre, float[] ribbon) {
+        nextRib = ribbon;
+        next = new float[]{ cx, cy, relDeg, tiltDeg, pxPerMetre }; this.show = true;
         requestRender();
     }
 
@@ -68,12 +83,10 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "void main() {\n" +
         "  vec3 col = pow(texture2D(uTex, vT).rgb, vec3(2.2));\n" +          // clean baked paint (made at build time)
         "  float red = smoothstep(0.12, 0.2, col.r - max(col.g, col.b));\n" +
-        "  float glass = smoothstep(0.262, 0.278, vY) * (1.0 - smoothstep(0.42, 0.44, vY)) * (1.0 - smoothstep(0.78, 0.9, vUp)) * (1.0 - red);\n" +
-        "  col = mix(col, vec3(0.006, 0.009, 0.013), glass);\n" +
-        "  vec3 n = normalize(vN); if (dot(n, uV) < 0.0) n = -n;\n" +   // the scan has some flipped bits: always light the side we see
-        "  float dif = max(dot(n, uL), 0.0), sky = 0.5 + 0.5 * n.y, sp = pow(max(dot(n, uH), 0.0), 40.0);\n" +
-        "  vec3 c = col * (1.1 + 0.12 * dif) * (1.0 - 0.35 * glass) + vec3(0.012) * sp * (1.0 - red);\n" +   // one even black all round (only a soft hint of shape)   // calm, even reflections (no cracked-glass look)
-        
+        // one black for the whole car (roof, sides, back, windows); only a soft shape, the same on the left and the right
+        "  vec3 n = normalize(vN);\n" +
+        "  float up = 0.5 + 0.5 * n.y, edge = 1.0 - max(dot(n, uV), 0.0), sp = pow(max(dot(n, uH), 0.0), 24.0);\n" +
+        "  vec3 c = col * (0.75 + 0.5 * up) + (vec3(0.010, 0.011, 0.013) * edge * edge + vec3(0.010) * sp) * (1.0 - red);\n" +
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
         "}\n";
     private static final String VS_SHELL =
@@ -123,7 +136,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         "  float r = length(vL.yz) / uRad, cap = step(0.9, abs(normalize(vL).x * 0.0 + abs(vN.x) * 0.0 + abs(n.x)));\n" +
         "  float ang = atan(vL.z, vL.y), spoke = step(0.55, abs(cos(ang * 5.0))) * step(r, 0.62) * step(0.18, r);\n" +
         "  float rim = step(r, 0.64) * (1.0 - step(0.62, r) * 0.0);\n" +
-        "  vec3 tyre = vec3(0.012), metal = vec3(0.32, 0.33, 0.35);\n" +
+        "  vec3 tyre = vec3(0.012), metal = vec3(0.13, 0.135, 0.145);\n" +
         "  vec3 base = mix(tyre, mix(vec3(0.05), metal, max(spoke, step(r, 0.18) + step(0.58, r))), rim * step(0.2, abs(vL.x) / 0.12));\n" +
         "  vec3 c = base * (0.45 + 0.9 * dif) + vec3(0.01, 0.012, 0.016);\n" +
         "  gl_FragColor = vec4(pow(c, vec3(0.4545)), 1.0);\n" +
@@ -138,6 +151,8 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override public void onSurfaceCreated(GL10 unused, EGLConfig cfg) {
         try {
+            ribProg = program("attribute vec3 aR; uniform vec2 uS; varying float vA; void main() { vA = aR.z; gl_Position = vec4(aR.x / uS.x * 2.0 - 1.0, 1.0 - aR.y / uS.y * 2.0, 0.0, 1.0); }",
+                    "precision mediump float; varying float vA; void main() { gl_FragColor = vec4(vec3(0.235, 0.52, 0.97) * vA, vA); }");
             prog = program(VS, FS); shadowProg = program(VS, FS_SHADOW);
             byte[] d = read(ctx.getAssets().open("web/models/car.mesh"));
             ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
@@ -202,7 +217,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
             } catch (Throwable e) { shN = 0; MainActivity.logStatic("car shell: " + e); }
             ok = true;
             MainActivity.logStatic("3D car (original model): " + nIdx / 3 + " triangles");
-        } catch (Throwable e) { ok = false; MainActivity.logStatic("3D car (GL): " + e); }
+        } catch (Throwable e) { ok = false; failed = true; MainActivity.logStatic("3D car (GL): " + e); }
     }
 
     @Override public void onSurfaceChanged(GL10 unused, int w, int h) { sw = w; sh = h; GLES20.glViewport(0, 0, w, h); }
@@ -230,9 +245,23 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         watchSpeed();
         GLES20.glClearColor(0, 0, 0, 0);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
-        if (!ok || !show || k <= 0) return;
+        float[] st0 = next; if (!ok || !show || st0 == null) return;
+        cx = st0[0]; cy = st0[1]; rel = st0[2]; tilt = st0[3]; k = st0[4]; spinNow = spin; steerNow = steer;
+        if (k <= 0) return;
         double r = Math.toRadians(rel), t = Math.toRadians(tilt);
         float cr = (float) Math.cos(r), sr = (float) Math.sin(r), ct = (float) Math.cos(t), st = (float) Math.sin(t);
+
+        float[] rib = nextRib;
+        if (rib != null && rib.length >= 12 && ribProg != 0) {         // the way ahead: blue at the car, melting into nothing
+            if (ribBuf == null || ribBuf.capacity() < rib.length) ribBuf = ByteBuffer.allocateDirect(rib.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            ribBuf.clear(); ribBuf.put(rib).position(0);
+            GLES20.glUseProgram(ribProg); GLES20.glUniform2f(GLES20.glGetUniformLocation(ribProg, "uS"), sw, sh);
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_CULL_FACE); GLES20.glEnable(GLES20.GL_BLEND);
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA); GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            int ra = GLES20.glGetAttribLocation(ribProg, "aR"); GLES20.glEnableVertexAttribArray(ra);
+            GLES20.glVertexAttribPointer(ra, 3, GLES20.GL_FLOAT, false, 12, ribBuf);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, rib.length / 3); GLES20.glDisableVertexAttribArray(ra);
+        }
 
         // soft shadow on the road
         GLES20.glUseProgram(shadowProg);
@@ -251,7 +280,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
             // a slightly bigger black copy drawn first WITHOUT depth: the real body paints over it, and wherever the scan has
             // a pin-hole (the dark dots) this black shows instead of the road behind the car
             GLES20.glUniform1f(GLES20.glGetUniformLocation(shellProg, "uOff"), -0.006f);
-            float[] L0 = norm(-0.35f, 0.85f, 0.45f), H0 = norm(L0[0], L0[1] + ct, L0[2] + st);
+            float[] L0 = norm(0f, 0.9f, 0.35f), H0 = norm(L0[0], L0[1] + ct, L0[2] + st);
             GLES20.glUniform3f(GLES20.glGetUniformLocation(shellProg, "uL"), L0[0], L0[1], L0[2]);
             GLES20.glUniform3f(GLES20.glGetUniformLocation(shellProg, "uH"), H0[0], H0[1], H0[2]);
             GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDepthMask(false);
@@ -268,7 +297,7 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         // the car
         GLES20.glUseProgram(prog);
         setCommon(prog, cr, sr, ct, st);
-        float[] L = norm(-0.35f, 0.85f, 0.45f), V = { 0f, ct, st }, H = norm(L[0] + V[0], L[1] + V[1], L[2] + V[2]);
+        float[] L = norm(0f, 0.9f, 0.35f), V = { 0f, ct, st }, H = norm(L[0] + V[0], L[1] + V[1], L[2] + V[2]);
         GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uL"), L[0], L[1], L[2]);
         GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uH"), H[0], H[1], H[2]);
         GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uV"), V[0], V[1], V[2]);
@@ -295,14 +324,14 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
             GLES20.glUseProgram(wheelProg); setCommon(wheelProg, cr, sr, ct, st);
             GLES20.glUniform3f(GLES20.glGetUniformLocation(wheelProg, "uL"), L[0], L[1], L[2]);
             GLES20.glUniform1f(GLES20.glGetUniformLocation(wheelProg, "uRad"), wheelR);
-            GLES20.glUniform2f(GLES20.glGetUniformLocation(wheelProg, "uSpin"), (float) Math.cos(spin), (float) Math.sin(spin));
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(wheelProg, "uSpin"), (float) Math.cos(spinNow), (float) Math.sin(spinNow));
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, whVbo);
             int wp = GLES20.glGetAttribLocation(wheelProg, "aP"), wn = GLES20.glGetAttribLocation(wheelProg, "aN");
             GLES20.glEnableVertexAttribArray(wp); GLES20.glEnableVertexAttribArray(wn);
             GLES20.glVertexAttribPointer(wp, 3, GLES20.GL_FLOAT, false, 24, 0); GLES20.glVertexAttribPointer(wn, 3, GLES20.GL_FLOAT, false, 24, 12);
             int uPos = GLES20.glGetUniformLocation(wheelProg, "uPos"), uSteer = GLES20.glGetUniformLocation(wheelProg, "uSteer");
             for (int i = 0; i + 3 < wheels.length; i += 4) {
-                float a = wheels[i + 3] > 0 ? steer : 0f;
+                float a = wheels[i + 3] > 0 ? steerNow : 0f;
                 GLES20.glUniform2f(uSteer, (float) Math.cos(a), (float) Math.sin(a));
                 GLES20.glUniform3f(uPos, wheels[i], wheels[i + 1], wheels[i + 2]);
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, whN);

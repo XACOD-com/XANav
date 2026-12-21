@@ -122,7 +122,9 @@ class NativeMap {
             });
             m.addOnCameraIdleListener(this::saveCam);
             m.addOnCameraMoveListener(this::saveCam);
+            view.addOnWillStartRenderingFrameListener(() -> drawing = sent);
             view.addOnDidFinishRenderingFrameListener(fully -> {
+                shown = drawing; shownAt = android.os.SystemClock.uptimeMillis();
                 if (firstFrame) return;
                 firstFrame = true;
                 MainActivity.logStatic("native map drawing");
@@ -206,7 +208,7 @@ class NativeMap {
                 from = cur; to = new double[]{ lng, lat, bearing }; t0 = now;
                 dur = hasPos ? Math.max(300, Math.min(1500, now - lastLoc)) : 0;   // glide over the time between updates
                 lastLoc = now; hasPos = true;
-                carImg.setVisibility(android.view.View.VISIBLE);
+                if (gl == null || gl.failed) carImg.setVisibility(android.view.View.VISIBLE);   // the flat picture only where the 3D car cannot run
             });
         }
 
@@ -421,16 +423,22 @@ class NativeMap {
         if (rX != null && rX.length > 1) {                               // navigating: the car rides exactly on the route line,
             double along = snapAlong(p[0], p[1]);                         // facing along it (no sliding sideways like on skis)
             double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
-            trimRouteAt(along);
+            carAlong = along; reversing = false; if (gl == null || !gl.ok) trimRouteAt(along);
         } else if (lastP != null) {                                       // free drive: face the way it actually moves
             double kx = Math.cos(Math.toRadians(p[1])) * 111320, dx = (p[0] - lastP[0]) * kx, dy = (p[1] - lastP[1]) * 110540;
-            if (dx * dx + dy * dy > 0.0004) p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+            if (dx * dx + dy * dy > 0.0004) {
+                p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+                // slow and suddenly moving straight backwards: the car is reversing (a U-turn comes round bit by bit), keep facing forward
+                double v = Math.sqrt(dx * dx + dy * dy) / Math.max(dt, 1e-3), off = Double.isNaN(carH) ? 0 : Math.abs(((p[2] - carH) % 360 + 540) % 360 - 180);
+                reversing = v < (reversing ? 8 : 6) && off > (reversing ? 90 : 140);
+                if (reversing) p[2] = (p[2] + 180) % 360;
+            }
             else if (!Double.isNaN(carH)) p[2] = carH;
         }
         if (lastP != null && dt > 0) {                                  // wheels: roll with the distance moved, steer with the turn rate
             double kx = Math.cos(Math.toRadians(p[1])) * 111320, mx = (p[0] - lastP[0]) * kx, my = (p[1] - lastP[1]) * 110540;
             double moved = Math.sqrt(mx * mx + my * my), speed = moved / dt;
-            wheelSpin -= moved / 0.368; if (wheelSpin < -1e4) wheelSpin %= 2 * Math.PI;
+            wheelSpin -= (reversing ? -moved : moved) / 0.368; if (wheelSpin < -1e4) wheelSpin %= 2 * Math.PI;
             double yaw = Double.isNaN(carH) ? 0 : Math.toRadians((((p[2] - carH) % 360) + 540) % 360 - 180) / Math.max(dt, 1e-3);
             double want = speed > 0.8 ? Math.max(-0.55, Math.min(0.55, Math.atan(2.6 * yaw / speed))) : wheelSteer;
             wheelSteer += (want - wheelSteer) * Math.min(1, dt * 6);
@@ -469,24 +477,32 @@ class NativeMap {
         if (gl != null && gl.ok) {                                   // the real 3D model, drawn natively
             double relDeg = trackOn ? (north ? p[2] : ((p[2] - camB) % 360 + 540) % 360 - 180) : p[2] - map.getCameraPosition().bearing;
             double ppm = 2 * Math.pow(2, zCur) / (156543.03 * Math.cos(Math.toRadians(p[1]))) * density * 1.5;
-            gl.update(cx, cy, (float) relDeg, (float) (Double.isNaN(tiltCur) ? 0 : tiltCur), (float) ppm);
-            if (carImg.getVisibility() == android.view.View.VISIBLE) carImg.setVisibility(android.view.View.INVISIBLE);
+            sent = new View(new float[]{ (float) relDeg, (float) (Double.isNaN(tiltCur) ? 0 : tiltCur), (float) ppm }, rX != null && rX.length > 1 ? ribbon(p, cx, cy, ppm) : null);
+            // The map's picture can come later than this moment on a slow unit. The car is drawn for the view that is really on
+            // the screen, so it stays on its road at the right angle and size while the view turns or changes 2D <-> 3D.
+            View v = trackOn && shown != null && android.os.SystemClock.uptimeMillis() - shownAt < 1000 ? shown : sent;
+            gl.update(cx, cy, v.v[0], v.v[1], v.v[2], v.rib);
             return;
         }
         carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
     }
     private double[] lastP; private double carH = Double.NaN, wheelSpin, wheelSteer;
     private CarGL gl;
+    private static class View { final float[] v, rib; View(float[] v, float[] rib) { this.v = v; this.rib = rib; } }
+    private volatile View sent, drawing, shown; private volatile long shownAt;   // car angle / tilt / size per map picture
 
     private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;
     private double snapAlong(double lng, double lat) {
         double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540, best = 1e18, along = 0;
-        int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 80);
+        int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 120);
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1) { if (best < 40 * 40) break; best = 1e18; from = 0; to = rX.length - 1; }   // lost (GPS jump): look along the whole route
         for (int i = from; i < to; i++) {
             double ax = (rX[i] - lng) * kx, ay = (rY[i] - lat) * ky, bx = (rX[i + 1] - lng) * kx, by = (rY[i + 1] - lat) * ky;
             double dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
             double qx = ax + dx * t, qy = ay + dy * t, dist = qx * qx + qy * qy;
             if (dist < best) { best = dist; rIdx = i; along = rD[i] + (rD[i + 1] - rD[i]) * t; }
+        }
         }
         return along;
     }
@@ -500,6 +516,37 @@ class NativeMap {
         double[] a = posAt(dist - 3), b = posAt(dist + 5);
         double kx = Math.cos(Math.toRadians(a[1])) * 111320;
         return (Math.toDegrees(Math.atan2((b[0] - a[0]) * kx, (b[1] - a[1]) * 110540)) + 360) % 360;
+    }
+    private double carAlong; private boolean reversing;
+    // how strong the blue is at each distance ahead (m): full at the car, then steadily down to nothing
+    private static final double[] RIB_M = { 0, 4, 9, 14, 20, 27, 36 }, RIB_A = { 0.95, 0.88, 0.64, 0.4, 0.19, 0.06, 0 };
+    /** the blue way ahead as a strip on the screen: the same view the map uses (its camera sits 1.5 screen heights away) */
+    private float[] ribbon(double[] p, float cx, float cy, double ppm) {
+        double end = Math.min(RIB_M[RIB_M.length - 1], rD[rD.length - 1] - carAlong), step = 2; int n = (int) (end / step) + 1; if (n < 2) return null;
+        double kx = Math.cos(Math.toRadians(p[1])) * 111320, ky = 110540, m = ppm / 1.5, half = 0.75 * 1.5;   // ribbon a little narrower than the car
+        double b = Math.toRadians(camB), cb = Math.cos(b), sb = Math.sin(b), t = Math.toRadians(tiltCur), ct = Math.cos(t), st = Math.sin(t), D = 1.5 * view.getHeight();
+        double[] X = new double[n], Y = new double[n]; int seg = 0;
+        for (int i = 0; i < n; i++) {
+            double d = carAlong + i * step; while (seg < rD.length - 2 && rD[seg + 1] < d) seg++;
+            double L = rD[seg + 1] - rD[seg], f = L > 0 ? Math.max(0, Math.min(1, (d - rD[seg]) / L)) : 0;
+            X[i] = (rX[seg] + (rX[seg + 1] - rX[seg]) * f - p[0]) * kx; Y[i] = (rY[seg] + (rY[seg + 1] - rY[seg]) * f - p[1]) * ky;
+        }
+        float[] out = new float[n * 6];
+        for (int i = 0; i < n; i++) {
+            int a = Math.max(0, i - 1), c = Math.min(n - 1, i + 1); double dx = X[c] - X[a], dy = Y[c] - Y[a], L = Math.max(1e-6, Math.sqrt(dx * dx + dy * dy));
+            double s = i * step; int q = 0; while (q < RIB_M.length - 2 && RIB_M[q + 1] < s) q++;
+            double al = RIB_A[q] + (RIB_A[q + 1] - RIB_A[q]) * Math.min(1, (s - RIB_M[q]) / (RIB_M[q + 1] - RIB_M[q]));
+            al = Math.min(al, (end - s) / 6);                          // near the destination: still ends softly
+            for (int k = 0; k < 2; k++) {
+                double w = k == 0 ? half : -half, gx = X[i] - dy / L * w, gy = Y[i] + dx / L * w; int o = (i * 2 + k) * 3;
+                if (trackOn) {
+                    double rx = (gx * cb - gy * sb) * m, ry = (gx * sb + gy * cb) * m, z = D / (D + ry * st);   // turned with the view, then tilted away
+                    out[o] = (float) (cx + rx * z); out[o + 1] = (float) (cy - ry * ct * z);
+                } else { PointF sp = map.getProjection().toScreenLocation(new LatLng(p[1] + gy / ky, p[0] + gx / kx)); out[o] = sp.x; out[o + 1] = sp.y; }
+                out[o + 2] = (float) Math.max(0, al);
+            }
+        }
+        return out;
     }
     private void trimRouteAt(double along) {
         if (rX == null || style == null || rX.length < 2) return;

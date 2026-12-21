@@ -1497,6 +1497,9 @@ function realWidth(m) {
   const v = z => m * CAR_VISUAL_SCALE * PPM(z);
   return ['interpolate', ['exponential', 2], ['zoom'], 12, 1.2, 15, Math.max(1.5, v(15)), 24, v(24)];
 }
+// the same with a value from the data (one line, different road widths along it)
+const realWidthOf = m => ['interpolate', ['exponential', 2], ['zoom'], 12, 1.2, 15, ['*', m, CAR_VISUAL_SCALE * PPM(15)], 24, ['*', m, CAR_VISUAL_SCALE * PPM(24)]];
+const realOffsetOf = m => ['interpolate', ['exponential', 2], ['zoom'], 12, ['*', m, CAR_VISUAL_SCALE * PPM(12)], 24, ['*', m, CAR_VISUAL_SCALE * PPM(24)]];   // sideways: left -, right +
 function roadMeters(id) {
   if (/link/.test(id)) return 7;
   if (/motorway/.test(id)) return 22;
@@ -1532,27 +1535,37 @@ const NATIVE_TILT = 60;   // seen from behind the car (most the native map allow
 // Tesla-style minimal map: plain ground + drivable roads only. Kept: background, water, car roads (+casings), main road names,
 // city names and our own layers (route, arrows, destination). Everything else (parks, land use, paths, rail, buildings,
 // shops, boundaries, small labels) is hidden — less to draw, nothing to distract.
-const CALM_KEEP = /^(background|water|(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street)(_casing)?|highway-name-(major|minor)|label_(city|city_capital|town)|route-.*|xa-.*)$/;
+const CALM_KEEP = /^(background|water|(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street|service_track)(_casing)?|label_(city|city_capital|town)|route-.*|xa-.*)$/;
 const CALM_HIDE = { test: id => !CALM_KEEP.test(id) };
 // what roads to draw: while navigating only the route itself (ground + blue line); without a route only main roads
-const ROAD_LAYER = /^(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street)(_casing)?$|^highway-name-(major|minor)$/;
-const MAIN_ROAD = /_(motorway|motorway_link|trunk_primary|secondary_tertiary|link)(_casing)?$|^highway-name-major$/;
-let roadMode = '';
+const ROAD_LAYER = /^(road|bridge|tunnel)_(motorway|motorway_link|trunk_primary|secondary_tertiary|link|minor|street|service_track)(_casing)?$/;
+const MAIN_ROAD = /_(motorway|motorway_link|trunk_primary|secondary_tertiary|link)(_casing)?$/;
+let roadMode = '', onSmallRoad = false, smallVotes = 0;
+// free drive: are we on a small street / alley? then the small streets around are shown too, else only the main roads
+setInterval(() => {
+  if (!NATIVE || nav.mode === 'nav' || !map.isStyleLoaded?.()) return;
+  loadRoads(car.pos); const s = snapRoad(car.pos, null, 20); if (!s) return;
+  const small = !/^(motorway|trunk|primary|secondary|tertiary)$/.test(s.cls);
+  smallVotes = small === onSmallRoad ? 0 : smallVotes + 1;             // three times in a row: really changed road
+  if (smallVotes >= 3) { smallVotes = 0; onSmallRoad = small; applyRoadMode(); }
+}, 1500);
 function applyRoadMode() {
   if (!NATIVE || !map.getStyle()) return;
-  const mode = nav.mode === 'nav' && nav.route ? 'route' : 'main';
+  const mode = nav.mode === 'nav' && nav.route ? 'route' : onSmallRoad ? 'all' : 'main';
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
     // navigating: only the route's road (+ short pieces of the crossing roads at the next turns); otherwise main roads
-    const show = mode === 'main' && MAIN_ROAD.test(l.id);
+    const show = mode === 'all' || (mode === 'main' && MAIN_ROAD.test(l.id));
     map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
   }
+  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', mode === 'route' ? 'none' : 'visible');
+  if (map.getLayer('xa-free-small')) map.setLayoutProperty('xa-free-small', 'visibility', mode === 'all' ? 'visible' : 'none');
   roadMode = mode;
 }
 // Tesla-like palettes for the native map (dark: charcoal ground, grey roads; light: pale grey ground, white roads; blue route)
 const TESLA = {
-  dark:  { ground: '#16181b', water: '#1c2530', road: '#3a3e45', edge: '#2a2d32', label: '#9ea4ad', halo: '#16181b', route: '#3d86f7', routeEdge: '#1d4fb3', routeRoad: '#3a3e45', done: '#4a4e55' },
-  light: { ground: '#eceef1', water: '#c9d5e3', road: '#ffffff', edge: '#d3d7dd', label: '#6b7280', halo: '#eceef1', route: '#3e6ae1', routeEdge: '#2a4fb0', routeRoad: '#ffffff', done: '#c4c8ce' },
+  dark:  { ground: '#16181b', water: '#1c2530', road: '#3a3e45', edge: '#2a2d32', label: '#9ea4ad', halo: '#16181b', route: '#3d86f7', routeEdge: '#1d4fb3', routeRoad: '#3a3e45', done: '#4a4e55', lane: '#a9afb8', side: '#7d838c' },
+  light: { ground: '#eceef1', water: '#c9d5e3', road: '#ffffff', edge: '#d3d7dd', label: '#6b7280', halo: '#eceef1', route: '#3e6ae1', routeEdge: '#2a4fb0', routeRoad: '#ffffff', done: '#c4c8ce', lane: '#9aa1ab', side: '#b4bac3' },
 };
 function teslaPaint(l) {
   const t = night ? TESLA.dark : TESLA.light, id = l.id;
@@ -1606,9 +1619,79 @@ function streetTraffic(name) {
   return 'light';
 }
 // Tesla: only a short blue stretch ahead of the car, fading out at its end
-const AHEAD_SOLID = 40, AHEAD_FADE = 70, FADE_STEPS = 10;   // just a few car lengths, like Tesla
+const AHEAD_SOLID = 10, AHEAD_FADE = 75, FADE_STEPS = 10, AHEAD_BACK = 4;   // starts under the car, melts away ahead, like Tesla
+// The router's line has corners every 10-20 m; drawn as wide as a road they look broken. Every corner is rounded, and the
+// distances along the route stay the same, so the car, the turns and the blue line all follow the same soft curve.
+function smoothRoute(c, d, R = 14) {
+  if (c.length < 3) return { c, d };
+  const oc = [c[0]], od = [d[0]], mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  for (let i = 1; i < c.length - 1; i++) {
+    const l0 = d[i] - d[i - 1], l1 = d[i + 1] - d[i];
+    if (l0 < 0.05 || l1 < 0.05) { oc.push(c[i]); od.push(d[i]); continue; }
+    const k = Math.cos(c[i][1] * Math.PI / 180), a0 = Math.atan2((c[i][0] - c[i - 1][0]) * k, c[i][1] - c[i - 1][1]), a1 = Math.atan2((c[i + 1][0] - c[i][0]) * k, c[i + 1][1] - c[i][1]);
+    const turn = Math.abs(((a1 - a0) * 180 / Math.PI + 540) % 360 - 180);
+    if (turn < 1.5) { oc.push(c[i]); od.push(d[i]); continue; }
+    const r0 = Math.min(R, l0 / 2), r1 = Math.min(R, l1 / 2), A = mix(c[i], c[i - 1], r0 / l0), B = mix(c[i], c[i + 1], r1 / l1), n = Math.max(3, Math.min(16, Math.ceil(turn / 3)));
+    for (let j = 0; j <= n; j++) {
+      const t = j / n, dd = (d[i] - r0) + (r0 + r1) * t; if (dd <= od[od.length - 1] + 0.01) continue;
+      oc.push(mix(mix(A, c[i], t), mix(c[i], B, t), t)); od.push(dd);
+    }
+  }
+  oc.push(c[c.length - 1]); od.push(d[d.length - 1]);
+  return { c: oc, d: od };
+}
+// What kind of road each part of the route is, so it is drawn like the road you are really on. First from the street's name,
+// then (as the map around the car loads) from the map itself. w: width, o: road middle from the car, l / r: painted sides, d: dashes
+const KINDS = {
+  big:    { w: 17,   o: 0,    p: 1, l: -7.9, r: 7.9, dl: -2.8, dr: 2.8 },      // highway: three lanes, car in the middle one
+  main:   { w: 11.6, o: -2.8, p: 1, l: -8.1, r: 2.6, dl: -2.8 },              // main street: two lanes, car in the right one
+  ramp:   { w: 7.4,  o: 0,    p: 1, l: -3.2, r: 3.2 },                        // exit / ramp: one lane
+  street: { w: 8.4,  o: -1.9, dl: -1.9 },                                     // small street: one dashed middle line
+  alley:  { w: 5.4,  o: 0 },                                                  // alley, parking lane: narrow
+};
+const kindOfName = n => /^(بزرگراه|اتوبان|آزادراه)|expressway|freeway/i.test(n) ? 'big' : /^(کوچه|بن.?بست)|alley/i.test(n) ? 'alley' : /^(خیابان|بلوار|میدان)|street|boulevard|square/i.test(n) ? 'main' : null;
+const kindOfClass = (c, ramp) => ramp ? 'ramp' : /^(motorway|trunk)$/.test(c) ? 'big' : /^(primary|secondary|tertiary)$/.test(c) ? 'main' : c === 'service' ? 'alley' : 'street';
+function routeKinds(r) {                          // one kind per 20 m of the route
+  if (r.kinds) return r.kinds;
+  const k = r.kinds = []; let last = 'main', si = 0;
+  for (let m = 0; m <= r.total; m += 20) {
+    while (si + 1 < r.steps.length && r.steps[si + 1].start <= m) { si++; last = kindOfName(r.steps[si].step.name || '') || (r.steps[si].step.name ? 'main' : last); }
+    if (m === 0) last = kindOfName(r.steps[0]?.step.name || '') || 'main';
+    k.push(last);
+  }
+  return k;
+}
+let kindsAt = null;
+function refineKinds() {                          // read the real road type off the map around the car (~350 m), every 120 m
+  const r = nav.route; if (!NATIVE || !r || (kindsAt && kindsAt.r === r && kindsAt.n > 0 && Math.abs(nav.traveled - kindsAt.at) < 120)) return;
+  if (kindsAt && kindsAt.r === r && performance.now() - kindsAt.t < 3000) return;
+  loadRoads(car.pos); const k = routeKinds(r); let n = 0, changed = false;
+  for (let i = Math.max(0, Math.floor((nav.traveled - 60) / 20)); i < k.length && i * 20 < nav.traveled + 350; i++) {
+    const q = pointAt(Math.min(r.total - 0.1, i * 20 + 0.1)), s = snapRoad(q.pos, q.bearing, 9); if (!s) continue;
+    n++; const v = kindOfClass(s.cls, s.ramp); if (k[i] !== v) { k[i] = v; changed = true; }
+  }
+  kindsAt = { r, n, at: nav.traveled, t: performance.now() };
+  if (changed) map.getSource('route-all')?.setData(routeRoadFC());
+}
+function routeRoadFC() {                          // the route's road in pieces, each with the shape of its kind
+  const r = nav.route; if (!r) return { type: 'FeatureCollection', features: [] };
+  const { c, d } = routeShape(), k = routeKinds(r).slice(), feats = [];
+  for (let i = 1; i + 1 < k.length; i++) if (k[i] !== k[i - 1] && (k[i + 1] === k[i - 1] || k[i + 2] === k[i - 1])) k[i] = k[i - 1];   // a crossing is not a new road
+  const at = m => { let i = 1; while (i < d.length - 1 && d[i] < m) i++; const L = d[i] - d[i - 1], t = L > 0 ? Math.max(0, Math.min(1, (m - d[i - 1]) / L)) : 0; return [c[i - 1][0] + (c[i][0] - c[i - 1][0]) * t, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * t]; };
+  let a = 0, j = 0;
+  while (a < k.length) {
+    let b = a; while (b < k.length && k[b] === k[a]) b++;
+    const m0 = a * 20, m1 = b >= k.length ? r.total : b * 20, pts = [at(m0)];
+    while (j < d.length && d[j] <= m0) j++;
+    while (j < d.length && d[j] < m1) pts.push(c[j++]);
+    pts.push(at(m1)); if (m1 > m0) feats.push({ type: 'Feature', properties: { kind: k[a], ...KINDS[k[a]] }, geometry: { type: 'LineString', coordinates: pts } });
+    a = b;
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+const routeShape = () => { const r = nav.route; if (!r) return { c: [], d: [] }; return NATIVE ? (r.smooth ??= smoothRoute(r.coords, r.cum)) : { c: r.coords, d: r.cum }; };
 function aheadFC() {
-  const r = nav.route, feats = [], t0 = Math.max(0, nav.traveled - 14);   // starts behind the car, below the screen edge
+  const r = nav.route, feats = [], t0 = Math.max(0, nav.traveled - AHEAD_BACK);
   const seg = (a, b, o) => {
     if (b <= a) return;
     const c = [pointAt(a + 0.01).pos];
@@ -1665,24 +1748,34 @@ const lineFC = coords => ({ type: 'Feature', properties: {}, geometry: { type: '
 function addOverlays() {
   const before = map.getLayer('building-3d') ? 'building-3d' : undefined;
   const width = (a, b) => realWidth(b === 26 ? 4.8 : 3.4);   // route ribbon ≈ one lane wide
-  map.addSource('route-all', { type: 'geojson', data: lineFC(nav.route?.coords ?? []) });
-  map.addSource('route-left', { type: 'geojson', lineMetrics: !!NATIVE, data: lineFC(nav.route?.coords ?? []) });
+  map.addSource('route-all', { type: 'geojson', data: NATIVE ? routeRoadFC() : lineFC(routeShape().c) });
+  map.addSource('route-left', { type: 'geojson', lineMetrics: !!NATIVE, data: lineFC(NATIVE ? [] : nav.route?.coords ?? []) });
   if (NATIVE) {                                       // Tesla: the road of the route at normal road width, a blue line along it
     const T = night ? TESLA.dark : TESLA.light, cap = { 'line-cap': 'round', 'line-join': 'round' };
-    map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.done, 'line-width': realWidth(12) } }, before);
-    map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(13.5) } }, before);
+    const wide = add => ({ 'line-width': realWidthOf(['+', ['get', 'w'], add]), 'line-offset': realOffsetOf(['get', 'o']) });
+    map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, ...wide(1.6) } }, before);
+    // no route: instead of street names on the road, only its minimal lane paint (a dashed middle line; highways get two)
+    if (map.style.sources[VECTOR_SRC]) for (const [id, cls, off] of [['xa-free-mid', ['primary', 'secondary', 'tertiary'], 0], ['xa-free-small', ['minor'], 0], ['xa-free-l', ['motorway', 'trunk'], -3], ['xa-free-r', ['motorway', 'trunk'], 3]])
+      map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: ['all', ['match', ['get', 'class'], cls, true, false], ['!=', ['get', 'ramp'], 1]],
+        layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(off), 'line-dasharray': [16, 26] } }, before);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-    map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(11.5) } }, before);
-    map.addLayer({ id: 'xa-stubs', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(10) } }, before);
-    map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(12) } }, before);
+    map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(14.5) } }, before);
+    map.addLayer({ id: 'route-road', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.routeRoad, ...wide(0) } }, before);
+    // painted lanes: the dashes run towards the car, so you see and feel that you are driving
+    const mark = (id, prop, w, color, dash) => map.addLayer({ id, type: 'line', source: 'route-all', filter: ['has', prop], layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': color, 'line-width': realWidth(w), 'line-offset': realOffsetOf(['get', prop]), ...(dash ? { 'line-dasharray': dash } : {}) } }, before);
+    mark('xa-lane-l', 'dl', 0.2, T.lane, [16, 26]); mark('xa-lane-r', 'dr', 0.2, T.lane, [16, 26]);
+    mark('xa-side-l', 'l', 0.17, T.side); mark('xa-side-r', 'r', 0.17, T.side);
+    map.addLayer({ id: 'xa-stubs', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(13) } }, before);
     // Tesla: one solid blue line along the road with a thin darker edge — no glow, no arrows
     const flat = { 'line-cap': 'butt', 'line-join': 'round' };      // flat ends: the fading pieces meet without overlapping stripes
     // one smooth line that fades to fully transparent at its end (no pieces, no seams) — like Tesla
     const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
-    const fade = c => ['interpolate', ['linear'], ['line-progress'], 0, rgba(c, 0), 0.11, rgba(c, 1), 0.5, rgba(c, 1), 0.68, rgba(c, 0.75), 0.82, rgba(c, 0.42), 0.93, rgba(c, 0.15), 1, rgba(c, 0)];   // long reach, slow fade
-    map.addLayer({ id: 'route-casing', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-gradient': fade(T.routeEdge), 'line-width': realWidth(5.4) } }, before);
-    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-gradient': fade(T.route), 'line-width': realWidth(4.6) } }, before);
+    // strongest right at the car, then thinner and thinner until nothing is left — blue to transparent all the way
+    const L = AHEAD_BACK + AHEAD_SOLID + AHEAD_FADE, at = m => (AHEAD_BACK + m) / L;
+    const fade = c => ['interpolate', ['linear'], ['line-progress'], 0, rgba(c, 0), at(0), rgba(c, 0.95), at(8), rgba(c, 0.9), at(18), rgba(c, 0.68), at(30), rgba(c, 0.44), at(45), rgba(c, 0.22), at(62), rgba(c, 0.08), 1, rgba(c, 0)];
+    map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-gradient': fade(T.route), 'line-width': realWidth(2.7) } }, before);
     map.addSource('xa-head', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
 
   } else {
@@ -1769,9 +1862,9 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
     destMarker = new MarkerCls({ element: el, anchor: 'bottom' }).setLngLat(to).addTo(map); }
-  map.getSource('route-all')?.setData(lineFC(nav.route.coords));
-  map.getSource('route-left')?.setData(NATIVE ? aheadFC() : lineFC(nav.route.coords));
-  if (NATIVE) map.N.routeLine?.(JSON.stringify({ c: nav.route.coords, d: nav.route.cum, a: 14, b: AHEAD_SOLID + AHEAD_FADE }));   // the map trims it each frame
+  map.getSource('route-all')?.setData(NATIVE ? routeRoadFC() : lineFC(routeShape().c)); kindsAt = null;
+  map.getSource('route-left')?.setData(NATIVE ? (map.N.routeLine ? lineFC([]) : aheadFC()) : lineFC(nav.route.coords));
+  if (NATIVE) map.N.routeLine?.(JSON.stringify({ ...routeShape(), a: AHEAD_BACK, b: AHEAD_SOLID + AHEAD_FADE }));   // the map trims it each frame
   if (!sim && gps.pos) { const sn = snapToRoute(gps.pos); gps.snapped = sn.off < 35 ? sn.point : null; }
   if (sim) { car.pos = nav.route.coords[0].slice(); car.bearing = shownBearing = bearingOf(nav.route.coords[0], nav.route.coords[1]); }
   $('hint').style.display = 'none'; $('turn').style.display = 'flex'; $('trip').style.display = 'flex'; $('dock').classList.add('nav');
@@ -1878,7 +1971,7 @@ function onFix(p) {
 const roads = { o: null, at: 0, segs: [] };
 const ROAD = /^(motorway|trunk|primary|secondary|tertiary|minor|service|busway)$/;
 function loadRoads(p) {
-  if (roads.o && dist(roads.o, p) < 150 && performance.now() - roads.at < 15000) return;
+  if (roads.o && dist(roads.o, p) < 150 && performance.now() - roads.at < (roads.segs.length ? 15000 : 1500)) return;   // nothing yet (map still loading): look again soon
   roads.segs = []; roads.o = p.slice(); roads.at = performance.now();
   if (!map.getSource(VECTOR_SRC)) return;
   let feats = []; try { feats = map.querySourceFeatures(VECTOR_SRC, { sourceLayer: 'transportation' }); } catch (e) { return; }
@@ -1892,7 +1985,7 @@ function loadRoads(p) {
       const ax = (line[i - 1][0] - p[0]) * kx, ay = (line[i - 1][1] - p[1]) * ky, bx = (line[i][0] - p[0]) * kx, by = (line[i][1] - p[1]) * ky;
       if (Math.min(Math.abs(ax), Math.abs(bx)) > 400 || Math.min(Math.abs(ay), Math.abs(by)) > 400) continue;
       const k = Math.round(ax) + ',' + Math.round(ay) + ',' + Math.round(bx) + ',' + Math.round(by); if (seen.has(k)) continue; seen.add(k);  // tiles repeat roads
-      roads.segs.push([ax, ay, bx, by, (Math.atan2(bx - ax, by - ay) * 180 / Math.PI + 360) % 360, oneway]);
+      roads.segs.push([ax, ay, bx, by, (Math.atan2(bx - ax, by - ay) * 180 / Math.PI + 360) % 360, oneway, f.properties.class, f.properties.ramp === 1 || f.properties.ramp === true]);
     }
   }
 }
@@ -1913,7 +2006,7 @@ function snapRoad(p, heading, maxOff = 18) {
       if (turn > 55) continue;                                            // crossing street, not ours
     }
     const score = off + turn * 0.15;
-    if (score < bestScore) { bestScore = score; best = { pos: [roads.o[0] + qx / kx, roads.o[1] + qy / ky], bearing: b }; }
+    if (score < bestScore) { bestScore = score; best = { pos: [roads.o[0] + qx / kx, roads.o[1] + qy / ky], bearing: b, cls: s[6], ramp: s[7] }; }
   }
   return best;
 }
@@ -2215,7 +2308,8 @@ function updateStubs(ni) {                       // crossing roads at the next t
     const st = r.steps[k]?.step; if (!st?.intersections) continue;
     for (const x of st.intersections.slice(0, 3)) {
       if (!x.location || !x.bearings) continue;
-      for (const b of x.bearings) {
+      for (const [bi, b] of x.bearings.entries()) {
+        if (bi === x.in || bi === x.out) continue;           // our own road is already there (and keeps its lane paint)
         const pts = [x.location]; for (let m = 8; m <= 32; m += 8) pts.push(offsetPos(x.location, b, m));
         feats.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } });
       }
@@ -2225,7 +2319,7 @@ function updateStubs(ni) {                       // crossing roads at the next t
 }
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
-  updateStubs(ni);
+  updateStubs(ni); refineKinds();
   $('turnIcon').innerHTML = arrowSVG(st);
   $('turnDist').textContent = fmtDist(toTurn);
   $('turnText').textContent = actionText(st);

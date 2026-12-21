@@ -2,7 +2,7 @@
 // The native map shows these pictures as the car: units cannot run WebGL in the page next to the native map.
 //   node tools/make_car_icons.mjs    (run by tools/build_android.py)
 import http from 'http'; import fs from 'fs'; import path from 'path'; import { fileURLToPath } from 'url';
-import puppeteer from 'puppeteer-core';
+import puppeteer from 'puppeteer-core'; import { smoothNormals } from './smooth_normals.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.glb': 'model/gltf-binary', '.json': 'application/json' };
@@ -39,7 +39,7 @@ try {
     await p.waitForFunction(() => window.__exportCarFull, { timeout: 60000 });
     const r = await p.evaluate(() => window.__exportCarFull()); await p.close();
     const body = Buffer.from(r.mesh, 'base64'), head = Buffer.alloc(8); head.writeInt32LE(r.verts, 0); head.writeInt32LE(r.flipY ? 1 : 0, 4);
-    fs.writeFileSync(path.join(ROOT, 'models', 'car.mesh'), Buffer.concat([head, body]));
+    fs.writeFileSync(path.join(ROOT, 'models', 'car.mesh'), smoothNormals(Buffer.concat([head, body])));
     if (r.png) fs.writeFileSync(path.join(ROOT, 'models', 'car-tex.png'), Buffer.from(r.png, 'base64'));
     console.log('car.mesh', r.verts / 3, 'triangles (original model), texture', !!r.png, 'flipY', r.flipY);
   }
@@ -92,7 +92,7 @@ try {
     const out = Buffer.alloc(8 + I1.length * 36); out.writeInt32LE(I1.length, 0); out.writeInt32LE(0, 4);
     I1.forEach((vi, k) => { const o = 8 + k * 36;
       [P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2], A[vi * 6], A[vi * 6 + 1], A[vi * 6 + 2], A[vi * 6 + 3], A[vi * 6 + 4], A[vi * 6 + 5]].forEach((x, j) => out.writeFloatLE(x, o + j * 4)); });
-    fs.writeFileSync(path.join(ROOT, 'models', 'car-light.mesh'), out);
+    fs.writeFileSync(path.join(ROOT, 'models', 'car-light.mesh'), smoothNormals(out));
     console.log('car-light.mesh', I1.length / 3, 'triangles with texture');
   }
 } finally { await b.close(); server.close(); }
