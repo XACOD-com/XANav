@@ -231,6 +231,7 @@ class NativeMap {
         }
 
         /** colour of the way ahead (0xRRGGBB): blue, or the traffic's orange / red */
+        @JavascriptInterface public void carLights(boolean on) { if (gl != null) gl.lights(on); }
         @JavascriptInterface public void routeColor(int rgb) { if (gl != null) gl.ribbonColor(rgb); }
 
         @JavascriptInterface public void carFrames(String pngBase64, int n) {

@@ -984,14 +984,16 @@ class NativeMapProxy {
   off(t, f) { this.h[t] = (this.h[t] || []).filter(x => x !== f); return this; }
   fire(t, e = {}) { for (const f of (this.h[t] || []).slice()) { try { f(e); } catch (x) { window.__xShowErr?.('map ' + t + ': ' + (x?.message || x)); } } }
   native(t, e) {
-    if (t === 'nstyle') { this.ready = true; return; }
+    if (t === 'nstyle') { this.ready = true; showNight(); return; }
     if (t === 'dragstart') this.moved = true;
     this.fire(t, e);
   }
   async loadStyle(url) {
     try {
-      const st = await (await fetch(url)).json();
-      st.transition = { duration: 1500, delay: 0 };               // paint changes (small streets) fade
+      // downloaded once: day / night must not wait for the internet (the page changed at once and the map much later, or never)
+      if (!this.raw) this.raw = await (await fetch(url)).json().then(j => JSON.stringify(j));
+      const st = JSON.parse(this.raw);
+      st.transition = { duration: 200, delay: 0 };                // day / night: quick, together with the page
       this.style = st; this.ready = false;
       this.fire('styledata'); this.fire('style.load');           // the page tunes colours / widths and adds its layers to the JSON
       this.push();
@@ -999,7 +1001,9 @@ class NativeMapProxy {
   }
   push() {                                                      // whole style to the native map (start, day/night, new layers)
     clearTimeout(this.pushTimer);
-    this.pushTimer = setTimeout(() => { this.ready = false; this.N.setStyle(JSON.stringify(this.style)); }, 0);
+    this.pushTimer = setTimeout(() => { this.ready = false;
+      for (const l of this.style.layers) if (l.type === 'line') (l.paint = l.paint || {})['line-opacity-transition'] = { duration: 1500, delay: 0 };   // small streets fade in / out slowly
+      this.N.setStyle(JSON.stringify(this.style)); }, 0);
   }
   setStyle(url) { this.loadStyle(url); }
   getStyle() { return this.style || { layers: [], sources: {} }; }
@@ -2522,12 +2526,19 @@ window.addEventListener('resize', setPad);
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 5); }, 1000);
 $('clock').textContent = new Date().toTimeString().slice(0, 5);
 
+var nightTimer;
+function showNight() { clearTimeout(nightTimer); document.body.classList.toggle('night', night); carLights(); }
 function setNight(v) {
   if (v === night) return;
-  night = v; document.body.classList.toggle('night', night);
+  night = v;
   map.setStyle(STYLE_URL, { diff: false });
   applyLights();
+  // native map: buttons, shading and lamps change in the same moment as the map (it says when), never half day and half night
+  if (NATIVE) { clearTimeout(nightTimer); nightTimer = setTimeout(showNight, 2500); } else showNight();
 }
+// the car's lamps are on whenever the screen is in night mode (by itself at sunset, or with the moon button)
+function carLights() { if (NATIVE) map.N?.carLights?.(night); }
+map.once('load', carLights); setTimeout(carLights, 3000);
 function autoTheme() {                                  // follow real sunset / sunrise where the car is
   if (manualTheme) return;
   setNight(sunAltitude(car.pos[1], car.pos[0]) < -0.83);
