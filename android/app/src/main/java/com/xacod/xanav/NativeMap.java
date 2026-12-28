@@ -233,6 +233,8 @@ class NativeMap {
             ui.post(() -> { rX = fx; rY = fy; rD = fd; rBack = fb; rAhead = fa; rIdx = 0; lastLine = ""; offRoute = false; });
         }
 
+        @JavascriptInterface public void offRoute(boolean off) { forceOff = off; }
+
         /** colour of the way ahead (0xRRGGBB): blue, or the traffic's orange / red */
         @JavascriptInterface public void carLights(boolean on) { if (gl != null) gl.lights(on); }
         @JavascriptInterface public void routeColor(int rgb) { if (gl != null) gl.ribbonColor(rgb); }
@@ -431,7 +433,9 @@ class NativeMap {
         if (rX != null && rX.length > 1) {                               // navigating: the car rides exactly on the route line,
             double along = snapAlong(p[0], p[1]);                         // facing along it (no sliding sideways like on skis)
             // took another way: the car drives on its real road (not pulled back onto the route) until it is on the route again
-            offRoute = snapOff > (offRoute ? 18 : 30);
+            boolean was = offRoute;
+            offRoute = forceOff || snapOff > (offRoute ? 18 : 30);
+            if (offRoute && !was) { carH = Double.NaN; reversing = false; }   // leaving the route: face the real way of moving from now
             if (!offRoute) {
                 double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
                 carAlong = along; reversing = false; if (gl == null || !gl.ok) trimRouteAt(along);
@@ -505,7 +509,7 @@ class NativeMap {
     private volatile View sent, drawing, shown; private volatile long shownAt;   // car angle / tilt / size per map picture
 
     private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;
-    private boolean offRoute; private double snapOff;               // metres from the route at the last snap
+    private boolean offRoute; private double snapOff; private volatile boolean forceOff;   // the page says: wrong way               // metres from the route at the last snap
     private double snapAlong(double lng, double lat) {
         double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540, best = 1e18, along = 0;
         int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 120);

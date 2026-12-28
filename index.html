@@ -1578,7 +1578,7 @@ function applyRoadMode() {
     map.setLayoutProperty(l.id, 'visibility', 'visible');
     if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
-  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible');
+  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r', 'xa-free-ramp']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible');
   if (map.getLayer('xa-free-small')) { map.setLayoutProperty('xa-free-small', 'visibility', 'visible'); map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0); }
   for (const id of OWN_ROAD) if (map.getLayer(id) && map.getLayer(id).layout?.visibility !== 'none') map.setLayoutProperty(id, 'visibility', 'none');
   roadMode = mode;
@@ -1777,8 +1777,9 @@ function addOverlays() {
     const wide = add => ({ 'line-width': realWidthOf(['+', ['get', 'w'], add]), 'line-offset': realOffsetOf(['get', 'o']) });
     map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, ...wide(1.6) } }, before);
     // no route: instead of street names on the road, only its minimal lane paint (a dashed middle line; highways get two)
-    if (map.style.sources[VECTOR_SRC]) for (const [id, cls, off] of [['xa-free-mid', ['primary', 'secondary', 'tertiary'], 0], ['xa-free-small', ['minor'], 0], ['xa-free-l', ['motorway', 'trunk'], -3], ['xa-free-r', ['motorway', 'trunk'], 3]])
-      map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: ['all', ['match', ['get', 'class'], cls, true, false], ['!=', ['get', 'ramp'], 1]],
+    if (map.style.sources[VECTOR_SRC]) for (const [id, cls, off] of [['xa-free-mid', ['primary', 'secondary', 'tertiary'], 0], ['xa-free-small', ['minor', 'service'], 0], ['xa-free-l', ['motorway', 'trunk'], -3], ['xa-free-r', ['motorway', 'trunk'], 3], ['xa-free-ramp', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], 0]])
+      // every road gets moving lane dashes (ramps too): even on a long straight road you see and feel that you drive
+      map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: ['all', ['match', ['get', 'class'], cls, true, false], id === 'xa-free-ramp' ? ['==', ['get', 'ramp'], 1] : ['!=', ['get', 'ramp'], 1]],
         layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(off), 'line-dasharray': [16, 26] } }, before);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -1847,17 +1848,18 @@ if (window.XANavAndroid) {
   };
 }
 // two free routing servers (same OSRM format); the second is used when the first fails or is too slow
-const osrmUrl = base => (a, b) => `${base}${a.join(',')};${b.join(',')}?overview=full&geometries=geojson&steps=true`;
+// h: the way the car is driving now (new route after leaving the planned one): start the new route in that direction
+const osrmUrl = base => (a, b, h) => `${base}${a.join(',')};${b.join(',')}?overview=full&geometries=geojson&steps=true${h != null ? `&bearings=${Math.round(h) % 360},60;` : ''}`;
 // Valhalla answers in the same OSRM shape (format=osrm), from different servers: a third way through when the first two are blocked
-const valhallaUrl = (a, b) => 'https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify({
-  locations: [{ lon: a[0], lat: a[1] }, { lon: b[0], lat: b[1] }], costing: 'auto', format: 'osrm', shape_format: 'geojson', directions_options: { units: 'kilometers' } }));
+const valhallaUrl = (a, b, h) => 'https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify({
+  locations: [h != null ? { lon: a[0], lat: a[1], heading: Math.round(h) % 360, heading_tolerance: 60 } : { lon: a[0], lat: a[1] }, { lon: b[0], lat: b[1] }], costing: 'auto', format: 'osrm', shape_format: 'geojson', directions_options: { units: 'kilometers' } }));
 const ROUTERS = [['OSRM', osrmUrl('https://router.project-osrm.org/route/v1/driving/')], ['OSM.de', osrmUrl('https://routing.openstreetmap.de/routed-car/route/v1/driving/')], ['Valhalla', valhallaUrl]];
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
-async function fetchRoute(from, to) {
+async function fetchRoute(from, to, heading = null) {
   const tried = [];
   for (const [name, base] of ROUTERS) {
     try {
-      const res = await withTimeout(fetch(base(from, to)), 15000, name);
+      const res = await withTimeout(fetch(base(from, to, heading)), 15000, name);
       if (!res.ok) { let t = ''; try { t = (await res.text()).slice(0, 120); } catch (e) {} throw new Error(`${name} answered ${res.status}${t ? ' (' + t.replace(/^XANav: /, '') + ')' : ''}`); }
       const j = await withTimeout(res.json(), 10000, name);
       if (!j.routes?.length) throw new Error(`${name}: ${j.code || 'no route'}${j.message ? ' – ' + j.message : ''}`);
@@ -1877,7 +1879,7 @@ function buildRoute(r) {
 async function startRoute(to, { sim = false, from = null, name = null, quiet = false } = {}) {
   const start = from ?? (gps.pos ?? car.pos);
   $('hint').textContent = quiet ? 'New route…' : 'Finding the route…'; $('hint').style.display = 'block';
-  try { nav.route = await fetchRoute(start, to); }
+  try { nav.route = await fetchRoute(start, to, quiet && gps.moving > 2 && gps.heading != null ? gps.heading : null); }
   catch (e) {
     const why = e?.message || String(e);
     $('hint').textContent = 'Route failed: ' + why; window.__xErr.push('route: ' + why);
@@ -1886,7 +1888,7 @@ async function startRoute(to, { sim = false, from = null, name = null, quiet = f
   }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
-  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; applyRoadMode(); stubsFor = -1; turnFor = '-';
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; if (!quiet) nav.against = 0; if (NATIVE) map.N.offRoute?.(false); applyRoadMode(); stubsFor = -1; turnFor = '-';
   destMarker?.remove(); destMarker = null;
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
@@ -1975,6 +1977,10 @@ function onFix(p) {
   if (p.coords.heading != null && !isNaN(p.coords.heading) && gps.speed > 1.5) gps.heading = p.coords.heading;
   else if (gps.last && dist(gps.last, pos) > 4) gps.heading = bearingOf(gps.last, pos);
   if (!gps.last || dist(gps.last, pos) > 4) gps.last = pos;
+  // real movement between fixes: some GPS units report speed 0 while driving; this never does
+  { const t = performance.now(), q = gps.prevFix; let mv = gps.speed;
+    if (q) { const dt = (t - q.t) / 1000; if (dt > 0.3 && dt < 5) mv = Math.max(mv, dist(q.p, pos) / dt); }
+    gps.prevFix = { p: pos, t }; gps.moving = mv; }
   const first = !gps.pos; gps.pos = pos; gps.fixAt = performance.now();
   $('gpsDot').classList.add('ok');
   $('gpsText').textContent = `±${Math.round(gps.acc)} m`;
@@ -1984,9 +1990,13 @@ function onFix(p) {
     catch (e) { gps.snapped = null; }
   }
   if (nav.mode === 'nav' && !nav.sim) {
-    const s = snapToRoute(pos), off = s.off > (nav.off ? 20 : 35);
+    const s = snapToRoute(pos), rb = pointAt(Math.min(nav.route.total, s.along)).bearing;
+    // driving against the route (wrong way, or turned back): counts as off the route, the car faces where it really goes
+    const against = gps.moving > 2 && gps.heading != null && Math.abs(((gps.heading - rb) % 360 + 540) % 360 - 180) > 120;
+    if (gps.moving > 2 && gps.heading != null) nav.against = against ? (nav.against || 0) + 1 : Math.max(0, (nav.against || 0) - 1);   // only a moving fix counts
+    const off = s.off > (nav.off ? 20 : 35) || nav.against >= 3 || (nav.off && nav.against > 0);
     gps.fixAt = performance.now();
-    if (off !== nav.off) { nav.off = off; nav.offSince = Date.now(); applyRoadMode(); }   // another way: the map's own roads come back
+    if (off !== nav.off) { nav.off = off; nav.offSince = Date.now(); applyRoadMode(); if (NATIVE) map.N.offRoute?.(off); }   // another way: the map's own roads come back
     if (!off) {                                         // on the route: the car rides on it
       gps.snapped = s.point; gps.along = s.along;
       nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));

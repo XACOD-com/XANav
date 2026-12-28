@@ -84,11 +84,11 @@ try {
     const r = await p.evaluate(() => window.__exportCarUV()); await p.close();
     const P = new Float32Array(Buffer.from(r.p, 'base64').buffer.slice(0)), A = new Float32Array(Buffer.from(r.a, 'base64').buffer.slice(0));
     const I0 = new Uint32Array(Buffer.from(r.i, 'base64').buffer.slice(0));
-    const target = Number(process.env.CAR_TRIS || 12000);
+    const target = Number(process.env.CAR_TRIS || 30000);
     // positions + uv as attributes, so the texture stays put where triangles merge
     const attr = new Float32Array(P.length / 3 * 2); for (let i = 0; i < attr.length / 2; i++) { attr[i * 2] = A[i * 6 + 3]; attr[i * 2 + 1] = A[i * 6 + 4]; }
     MeshoptSimplifier.useExperimentalFeatures = true;
-    const [I1] = MeshoptSimplifier.simplifyWithAttributes(I0, P, 3, attr, 2, [0.5, 0.5], null, target * 3, 1.0, []);
+    const [I1] = MeshoptSimplifier.simplifyWithAttributes(I0, P, 3, attr, 2, [0.5, 0.5], null, target * 3, 0.004, []);   // shape may move at most 0.4 % of the car: no broken look
     const out = Buffer.alloc(8 + I1.length * 36); out.writeInt32LE(I1.length, 0); out.writeInt32LE(0, 4);
     I1.forEach((vi, k) => { const o = 8 + k * 36;
       [P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2], A[vi * 6], A[vi * 6 + 1], A[vi * 6 + 2], A[vi * 6 + 3], A[vi * 6 + 4], A[vi * 6 + 5]].forEach((x, j) => out.writeFloatLE(x, o + j * 4)); });
