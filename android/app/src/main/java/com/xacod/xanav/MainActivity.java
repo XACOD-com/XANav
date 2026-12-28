@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
     private LocationManager lm;
     private TileCache tiles;
     private Diag diag;
+    private Voice voice;
     private Updater updater;
     private MapDownloader mapDl;
     private LiveLink live;
@@ -92,6 +93,7 @@ public class MainActivity extends Activity {
         tiles = new TileCache(this);
         updater = new Updater(this, this::js);
         mapDl = new MapDownloader(this, tiles, this::js);
+        voice = new Voice(this);
         diag = new Diag(this, this::js);
         live = new LiveLink(this, diag, new LiveLink.Host() {
             @Override public String mediaInfo() { return MainActivity.this.mediaInfo(); }
@@ -686,6 +688,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public boolean isApp() { return true; }
         @JavascriptInterface public void started() { appStarted = true; log("app started"); ui.postDelayed(updater::check, 5000); ui.postDelayed(mapDl::check, 7000); }
         @JavascriptInterface public void installUpdate() { updater.install(); }
+        @JavascriptInterface public void say(String clips) { voice.say(clips); }
+        @JavascriptInterface public void sayStop() { voice.stop(); }
         @JavascriptInterface public String mapStatus() { return mapDl.status(); }
         @JavascriptInterface public void mapDownload() { mapDl.start(); }
         @JavascriptInterface public void mapCancel() { mapDl.cancel(); }

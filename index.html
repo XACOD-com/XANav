@@ -209,6 +209,7 @@
   .round { width: 9.5vh; height: 9.5vh; border-radius: 50%; background: var(--card); border: none; box-shadow: var(--shadow);
     font-size: 2.5vh; font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .round svg { width: 4.4vh; height: 4.4vh; }
+  #voiceBtn .mute { display: none; } #voiceBtn.off .mute { display: inline; } #voiceBtn.off .wave { display: none; } #voiceBtn.off { opacity: .55; }
   .round:active, .dockBtn:active { transform: scale(.94); }
   #recenter { display: none; }
   #weather { width: 9.5vh; height: 9.5vh; border-radius: 2.4vh; background: var(--card); box-shadow: var(--shadow); display: none;
@@ -474,6 +475,9 @@
       <button id="endBtn">End</button>
     </div>
     <div class="grow"></div>
+    <button class="dockBtn" id="voiceBtn" title="Voice on / off">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="mute" d="M16 9l6 6M22 9l-6 6"/></svg>
+    </button>
     <button class="dockBtn" id="diagBtn" title="Car info">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3.5 17.3a1.8 1.8 0 0 0 2.5 2.5l5.8-5.8a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.3-.4-.4-2.3z"/></svg>
       <span class="lbl">Car info</span>
@@ -1888,7 +1892,7 @@ async function startRoute(to, { sim = false, from = null, name = null, quiet = f
   }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
-  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; if (!quiet) nav.against = 0; if (NATIVE) map.N.offRoute?.(false); applyRoadMode(); stubsFor = -1; turnFor = '-';
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; if (!quiet) nav.against = 0; say([quiet ? 'newroute' : 'go']); if (NATIVE) map.N.offRoute?.(false); applyRoadMode(); stubsFor = -1; turnFor = '-';
   destMarker?.remove(); destMarker = null;
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
@@ -1994,6 +1998,7 @@ function onFix(p) {
     // driving against the route (wrong way, or turned back): counts as off the route, the car faces where it really goes
     const against = gps.moving > 2 && gps.heading != null && Math.abs(((gps.heading - rb) % 360 + 540) % 360 - 180) > 120;
     if (gps.moving > 2 && gps.heading != null) nav.against = against ? (nav.against || 0) + 1 : Math.max(0, (nav.against || 0) - 1);   // only a moving fix counts
+    if (nav.against >= 3 && !VOICE.against) { VOICE.against = true; say(['wrong']); } else if (!nav.against) VOICE.against = false;
     const off = s.off > (nav.off ? 20 : 35) || nav.against >= 3 || (nav.off && nav.against > 0);
     gps.fixAt = performance.now();
     if (off !== nav.off) { nav.off = off; nav.offSince = Date.now(); applyRoadMode(); if (NATIVE) map.N.offRoute?.(off); }   // another way: the map's own roads come back
@@ -2113,6 +2118,48 @@ function describe(st) {
     default: return mod === 'straight' ? `Go straight${onto}` : mod === 'uturn' ? `Make a U-turn${onto}` : `Turn ${mod}${onto}`;
   }
 }
+// ================= Gilaki voice: recorded clips (assets/voice) played by the app; music turns down, not off =================
+const VOICE = { on: (() => { try { return localStorage.getItem('xa.voice') !== '0'; } catch (e) { return true; } })(),
+  route: null, ni: -1, said: new Set(), against: false, overAt: 0, speedAt: 0 };
+const V_TURN = { 'straight': 'straight', 'uturn': 'uturn', 'right': 'right', 'left': 'left', 'slight right': 'sright', 'slight left': 'sleft', 'sharp right': 'shright', 'sharp left': 'shleft' };
+function voiceAction(st) {
+  const m = st.maneuver, mod = m.modifier || 'straight';
+  switch (m.type) {
+    case 'depart': return null;
+    case 'arrive': return [/left/.test(mod) ? 'destl' : /right/.test(mod) ? 'destr' : 'arrived'];
+    case 'roundabout': case 'rotary': return ['round', 'ex' + Math.min(4, Math.max(1, m.exit || 1))];
+    case 'fork': return [mod.includes('left') ? 'keepl' : 'keepr'];
+    case 'off ramp': return ['exit'];
+    case 'continue': case 'new name': return mod === 'straight' ? null : [V_TURN[mod] || 'straight'];
+    default: return [V_TURN[mod] || 'straight'];
+  }
+}
+function say(ids) { if (!VOICE.on || !ids || !ids.length) return; try { window.XANavAndroid?.say?.(ids.join(',')); } catch (e) {} }
+function voiceTick(ni, toTurn) {
+  const r = nav.route;
+  if (r !== VOICE.route || ni !== VOICE.ni) { VOICE.route = r; VOICE.ni = ni; VOICE.said = new Set(); }
+  const st = r.steps[ni].step, act = voiceAction(st); if (!act) return;
+  const v = nav.sim ? simSpeed / 3.6 * mult : Math.max(gps.speed || 0, gps.moving || 0);   // m/s
+  const nowAt = Math.max(30, v * 5);                    // "turn now": about 5 s before the turn
+  if (toTurn <= nowAt) {
+    if (VOICE.said.has('now')) return; VOICE.said.add('now');
+    const after = r.steps[ni + 1], aa = after && st.maneuver.type !== 'arrive' && after.start - r.steps[ni].start < 150 ? voiceAction(after.step) : null;
+    say(aa ? act.concat('then', aa) : act); return;
+  }
+  for (const [d, minV] of [[2000, 19], [1000, 12], [500, 0], [300, 0]]) {   // 2 km only on fast roads (> 70 km/h), 1 km > 45 km/h
+    if (toTurn > d || toTurn < d - Math.max(80, v * 6) || v < minV) continue;
+    if (VOICE.said.has(d) || (d === 300 && VOICE.said.has(500)) || d - 100 < nowAt) return;
+    VOICE.said.add(d); say(['d' + d].concat(act)); return;
+  }
+}
+function voiceSpeed(kmh) {                              // over the limit for 3 s: once a minute at most
+  const now = Date.now();
+  if (limit.value == null || kmh <= G.warn + 5) { VOICE.overAt = 0; return; }
+  if (!VOICE.overAt) VOICE.overAt = now;
+  else if (now - VOICE.overAt > 3000 && now - VOICE.speedAt > 60000) { VOICE.speedAt = now; say(['speed']); }
+}
+function setVoiceBtn() { $('voiceBtn').classList.toggle('off', !VOICE.on); }
+
 const MOD_ANGLE = { 'straight': 0, 'slight right': 40, 'right': 90, 'sharp right': 135, 'uturn': 180, 'slight left': -40, 'left': -90, 'sharp left': -135 };
 function arrowSVG(st) {
   const m = st.maneuver, c = 'currentColor';
@@ -2166,6 +2213,7 @@ const gPt = (deg, r) => [100 + r * Math.cos(rad(deg)), 100 + r * Math.sin(rad(de
 })();
 let shownSpeed = -1;
 function setSpeed(kmh) {
+  voiceSpeed(kmh);
   const v = Math.round(kmh); if (v === shownSpeed) return; shownSpeed = v;
   $('speedVal').textContent = v;
   $('gFill').style.strokeDashoffset = G.len * (1 - Math.min(v, G.max) / G.max);
@@ -2439,7 +2487,7 @@ function updateStubs(ni) {
 }
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
-  refineKinds(); if (NATIVE) { updateTurnArrow(ni, toTurn); if (wantRoadMode() !== roadMode) applyRoadMode(); }
+  refineKinds(); voiceTick(ni, toTurn); if (NATIVE) { updateTurnArrow(ni, toTurn); if (wantRoadMode() !== roadMode) applyRoadMode(); }
   $('turn').classList.toggle('soon', toTurn < 300 && st.maneuver?.type !== 'arrive');
   $('turnBar').style.transform = `scaleX(${Math.max(0, Math.min(1, 1 - toTurn / 300)).toFixed(3)})`;
   if (NATIVE) { const t = trafficAhead(); if (t !== sentTraffic) { sentTraffic = t; map.N.routeColor?.({ light: 0x3c85f7, mod: 0xf59e0b, heavy: 0xef4444 }[t]); } }
@@ -2924,6 +2972,8 @@ $('simBtn').onclick = () => {
   else startRoute(DEMO_END, { sim: true, from: FALLBACK, name: 'برج میلاد' });
 };
 $('fastBtn').onclick = () => { mult = mult === 1 ? 4 : mult === 4 ? 10 : 1; $('fastBtn').textContent = mult + '×'; $('fastBtn').classList.toggle('on', mult > 1); };
+$('voiceBtn').onclick = () => { VOICE.on = !VOICE.on; try { localStorage.setItem('xa.voice', VOICE.on ? '1' : '0'); } catch (e) {} setVoiceBtn(); if (!VOICE.on) window.XANavAndroid?.sayStop?.(); else say(['go']); };
+setVoiceBtn();
 $('nightBtn').onclick = () => {
   manualTheme = true; setNight(!night);
 };
