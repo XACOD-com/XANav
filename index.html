@@ -1568,7 +1568,7 @@ function wantRoadMode() {
     for (let j = Math.max(0, i - 2); j <= i + 8 && j < k.length; j++) if (k[j] === 'street' || k[j] === 'alley') return 'all';
     return 'main';
   }
-  return onSmallRoad ? 'all' : 'main';
+  return 'all';                                         // no route: every road in view, so the car is always on a drawn road
 }
 function applyRoadMode() {
   if (!NATIVE || !map.getStyle()) return;
@@ -1986,7 +1986,7 @@ function onFix(p) {
   $('gpsText').textContent = `±${Math.round(gps.acc)} m`;
   if (first && !nav.sim) { car.pos = pos.slice(); goFollow(); autoTheme(); }
   if (nav.mode !== 'nav' && !nav.sim) {                 // free drive: sit on the road, not beside it
-    try { loadRoads(pos); const r = gps.speed > 1 ? snapRoad(pos, gps.heading) : null; gps.snapped = r ? r.pos : null; gps.roadBearing = r ? r.bearing : null; }
+    try { freeSnap(pos); }
     catch (e) { gps.snapped = null; }
   }
   if (nav.mode === 'nav' && !nav.sim) {
@@ -2002,7 +2002,7 @@ function onFix(p) {
       nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
     } else {                                            // off it: on the real road under the car, like a free drive
       gps.along = null;
-      try { loadRoads(pos); const r = gps.speed > 1 ? snapRoad(pos, gps.heading) : null; gps.snapped = r ? r.pos : null; gps.roadBearing = r ? r.bearing : null; }
+      try { freeSnap(pos); }
       catch (e) { gps.snapped = null; }
       // a new route soon (not on a single GPS jump), never more often than every 6 s
       if ((s.off > 45 || Date.now() - nav.offSince > 4000) && Date.now() - nav.lastReroute > 6000 && !nav.rerouting) {
@@ -2037,6 +2037,16 @@ function loadRoads(p) {
   }
 }
 // nearest road point (within `maxOff` m) whose direction fits `heading`; → { pos, bearing } or null
+// the car on its road without a route: moving -> the road going our way; stopped / slow / speed 0 from the GPS -> stay on the
+// road we were on (no drifting beside it at a red light)
+function freeSnap(pos) {
+  loadRoads(pos);
+  const moving = (gps.moving || gps.speed) > 1 && gps.heading != null;
+  let r = moving ? snapRoad(pos, gps.heading) : null;
+  if (!r && gps.roadBearing != null) r = snapRoad(pos, gps.roadBearing, 15);
+  if (!r && !moving) r = snapRoad(pos, null, 10);
+  gps.snapped = r ? r.pos : null; gps.roadBearing = r ? r.bearing : null;
+}
 function snapRoad(p, heading, maxOff = 18) {
   if (!roads.o || !roads.segs.length) return null;
   const kx = roads.kx, ky = roads.ky, px = (p[0] - roads.o[0]) * kx, py = (p[1] - roads.o[1]) * ky;
