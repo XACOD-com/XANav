@@ -100,14 +100,14 @@
   #turnDist { font-size: 6.4vh; font-weight: 700; line-height: 1; }
   #turnBody { min-width: 0; flex: 1; }
   #turnTop { display: flex; align-items: baseline; gap: 1.4vh; white-space: nowrap; }
-  #turnText { font-size: 2.6vh; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  #turnText { font-family: Vazirmatn, system-ui, sans-serif; font-size: 2.6vh; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
   #turnStreet { font-family: Vazirmatn, system-ui, sans-serif; font-size: 4vh; font-weight: 800; margin-top: 0.6vh; line-height: 1.2;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #turnStreet:empty { display: none; }
   #turnDest { font-family: Vazirmatn, system-ui, sans-serif; font-size: 2.1vh; color: var(--muted); margin-top: 0.8vh; padding-top: 0.8vh;
     border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #turnDest:empty { display: none; }
-  #then { position: absolute; top: 25vh; left: 2.4vh; background: var(--card); border-radius: 1.8vh; padding: 1.2vh 2vh;
+  #then { font-family: Vazirmatn, system-ui, sans-serif; position: absolute; top: 25vh; left: 2.4vh; background: var(--card); border-radius: 1.8vh; padding: 1.2vh 2vh;
     font-size: 2.5vh; color: var(--muted); display: none; box-shadow: var(--shadow); }
 
   #signals { position: absolute; bottom: 6vh; left: 50%; transform: translateX(-50%); display: flex; gap: 34vh; z-index: 2; pointer-events: none; }
@@ -433,9 +433,9 @@
     <div id="turn">
       <svg id="turnIcon" viewBox="0 0 64 64"></svg>
       <div id="turnBar"></div>
-      <div id="turnBody"><div id="turnTop"><span id="turnDist">–</span><span id="turnText"></span></div><div id="turnStreet"></div><div id="turnDest"></div></div>
+      <div id="turnBody"><div id="turnTop"><span id="turnDist">–</span><span id="turnText" dir="rtl"></span></div><div id="turnStreet"></div><div id="turnDest"></div></div>
     </div>
-    <div id="then"></div>
+    <div id="then" dir="rtl"></div>
     <div id="mapBtns">
       <div id="weather" title="Weather here"><span id="wxIcon"></span><b id="wxTemp">–°</b></div>
       <button class="round" id="view3d">3D</button>
@@ -1878,7 +1878,7 @@ function buildRoute(r) {
 }
 async function startRoute(to, { sim = false, from = null, name = null, quiet = false } = {}) {
   const start = from ?? (gps.pos ?? car.pos);
-  $('hint').textContent = quiet ? 'New route…' : 'Finding the route…'; $('hint').style.display = 'block';
+  $('hint').textContent = quiet ? 'نو راه…' : 'Finding the route…'; $('hint').style.display = 'block';
   try { nav.route = await fetchRoute(start, to, quiet && gps.moving > 2 && gps.heading != null ? gps.heading : null); }
   catch (e) {
     const why = e?.message || String(e);
@@ -2084,34 +2084,26 @@ if (window.XANavAndroid) {
 } else onFixError({ code: 0 });
 
 // ================= Turn text + arrows =================
+// Gilaki (گیلکی) wording, checked by the owner
+const GK_EXIT = ['اولی', 'دومی', 'سومی', 'چهارمی', 'پنجمی', 'ششمی'];
+const GK_TURN = { 'straight': 'صاف بوشو', 'uturn': 'وَگرد', 'right': 'بوشو راست', 'left': 'بوشو چپ',
+  'slight right': 'ایپچه راست بوشو', 'slight left': 'ایپچه چپ بوشو', 'sharp right': 'تند راست بوشو', 'sharp left': 'تند چپ بوشو' };
 function actionText(st) {
-  const m = st.maneuver, mod = m.modifier || 'straight';
+  const m = st.maneuver, mod = m.modifier || 'straight', side = mod.includes('left') ? 'چپ' : 'راست';
   switch (m.type) {
-    case 'depart': return 'Head out';
-    case 'arrive': return 'Arrive';
-    case 'roundabout': case 'rotary': return `Roundabout · exit ${m.exit || 1}`;
-    case 'fork': return `Keep ${mod.replace('slight ', '')}`;
-    case 'merge': return 'Merge';
-    case 'on ramp': return 'Take the ramp';
-    case 'off ramp': return 'Take the exit';
-    case 'continue': case 'new name': return 'Continue';
-    default: return mod === 'straight' ? 'Go straight' : mod === 'uturn' ? 'U-turn' : `Turn ${mod}`;
+    case 'depart': return 'بیشیم';
+    case 'arrive': return mod.includes('left') || mod.includes('right') ? `مقصد ${side} وَره` : 'فارسه‌یی';
+    case 'roundabout': case 'rotary': return `میدانَ دوشو · ${GK_EXIT[(m.exit || 1) - 1] || m.exit} خروجی`;
+    case 'fork': return `${side} ور بمان`;
+    case 'off ramp': return 'خروجی جا بوشو';
+    case 'continue': case 'new name': return 'صاف بوشو';
+    default: return GK_TURN[mod] || 'صاف بوشو';
   }
 }
 const streetOf = st => st.maneuver.type === 'arrive' ? (nav.destName || '') : (st.name || st.ref || '');
 function describe(st) {
-  const m = st.maneuver, mod = m.modifier || 'straight', onto = st.name ? ` onto ${st.name}` : '';
-  switch (m.type) {
-    case 'depart': return `Head out${onto}`;
-    case 'arrive': return 'You have arrived';
-    case 'roundabout': case 'rotary': return `Roundabout, exit ${m.exit || 1}${onto}`;
-    case 'fork': return `Keep ${mod.replace('slight ', '')}${onto}`;
-    case 'merge': return `Merge${onto}`;
-    case 'on ramp': return `Take the ramp${onto}`;
-    case 'off ramp': return `Take the exit${onto}`;
-    case 'continue': case 'new name': return `Continue${onto}`;
-    default: return mod === 'straight' ? `Go straight${onto}` : mod === 'uturn' ? `Make a U-turn${onto}` : `Turn ${mod}${onto}`;
-  }
+  if (st.maneuver.type === 'arrive') return 'فارسه‌یی';
+  return actionText(st) + (st.name ? ' · ' + st.name : '');
 }
 const MOD_ANGLE = { 'straight': 0, 'slight right': 40, 'right': 90, 'sharp right': 135, 'uturn': 180, 'slight left': -40, 'left': -90, 'sharp left': -135 };
 function arrowSVG(st) {
@@ -2449,7 +2441,7 @@ function updateNavUI(now) {
   $('turnStreet').textContent = streetOf(st);
   $('turnDest').textContent = nav.destName ? '→ ' + nav.destName : '';
   const after = r.steps[ni + 1];
-  if (after && toTurn < 300 && after.start - r.steps[ni].start < 250) { $('then').style.display = 'block'; $('then').textContent = 'Then: ' + describe(after.step); }
+  if (after && toTurn < 300 && after.start - r.steps[ni].start < 250) { $('then').style.display = 'block'; $('then').textContent = 'بازین: ' + describe(after.step); }
   else $('then').style.display = 'none';
   const tr = flow.level || trafficNow(), left = Math.max(0, r.total - nav.traveled), secLeft = r.duration * (left / r.total) * TRAFFIC[tr].k;
   $('trafficVal').textContent = TRAFFIC[tr].label; $('trafficVal').className = tr;

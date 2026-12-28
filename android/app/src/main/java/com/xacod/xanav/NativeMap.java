@@ -78,14 +78,18 @@ class NativeMap {
     /** false when the native map failed on this unit before (then the web map is used) */
     static boolean allowed(Context c) {
         SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        // 1.0.34 and older took a minimized / resized window (the app rebuilt quickly) for a crash and turned the map off for good:
-        // once, give the real map back
-        if (!p.getBoolean("fixed135", false)) p.edit().putBoolean("fixed135", true).putBoolean("off", false).putBoolean("starting", false).commit();
+        // a new version always tries the real map again (1.0.35 and older also turned it off for good when the car
+        // was switched off, or the app was closed, in its first 20 s)
+        String ver = "";
+        try { ver = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        if (!ver.equals(p.getString("triedVer", ""))) p.edit().putString("triedVer", ver).putBoolean("off", false).putBoolean("starting", false).putInt("fails", 0).commit();
         if (p.getBoolean("off", false)) return false;
-        if (p.getBoolean("starting", false)) {          // the last start never got to drawing: crash or hang
-            p.edit().putBoolean("off", true).putBoolean("starting", false).apply();
-            MainActivity.logStatic("native map failed last time — using the web map");
-            return false;
+        if (p.getBoolean("starting", false)) {          // the last start never got to drawing for long: crash, hang, or the car was switched off
+            int fails = p.getInt("fails", 0) + 1;
+            boolean off = fails >= 3;                   // only a map that fails 3 starts in a row is turned off
+            p.edit().putInt("fails", fails).putBoolean("off", off).putBoolean("starting", false).apply();
+            MainActivity.logStatic("native map did not finish starting last time (" + fails + "/3)" + (off ? " — using the web map" : ""));
+            return !off;
         }
         return true;
     }
@@ -132,7 +136,7 @@ class NativeMap {
                 firstFrame = true;
                 MainActivity.logStatic("native map drawing");
                 // trusted only after 20 s of drawing: a crash before that makes the next start use the web map
-                ui.postDelayed(() -> ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("starting", false).apply(), 20000);
+                ui.postDelayed(() -> ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("starting", false).putInt("fails", 0).apply(), 20000);
             });
             view.addOnDidFinishLoadingMapListener(() -> emit("load", "{}"));
             view.addOnSourceChangedListener(id -> emit("data", "{\"dataType\":\"source\",\"tile\":true,\"sourceId\":" + JSONObject.quote(id) + "}"));
