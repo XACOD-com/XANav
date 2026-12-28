@@ -78,6 +78,9 @@ class NativeMap {
     /** false when the native map failed on this unit before (then the web map is used) */
     static boolean allowed(Context c) {
         SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        // 1.0.34 and older took a minimized / resized window (the app rebuilt quickly) for a crash and turned the map off for good:
+        // once, give the real map back
+        if (!p.getBoolean("fixed135", false)) p.edit().putBoolean("fixed135", true).putBoolean("off", false).putBoolean("starting", false).commit();
         if (p.getBoolean("off", false)) return false;
         if (p.getBoolean("starting", false)) {          // the last start never got to drawing: crash or hang
             p.edit().putBoolean("off", true).putBoolean("starting", false).apply();
@@ -227,7 +230,7 @@ class NativeMap {
                 back = o.optDouble("a", 14); ahead = o.optDouble("b", 28);
             } catch (Exception e) { MainActivity.logStatic("route line: " + e); x = null; }
             final double[] fx = x, fy = y, fd = d; final double fb = back, fa = ahead;
-            ui.post(() -> { rX = fx; rY = fy; rD = fd; rBack = fb; rAhead = fa; rIdx = 0; lastLine = ""; });
+            ui.post(() -> { rX = fx; rY = fy; rD = fd; rBack = fb; rAhead = fa; rIdx = 0; lastLine = ""; offRoute = false; });
         }
 
         /** colour of the way ahead (0xRRGGBB): blue, or the traffic's orange / red */
@@ -416,6 +419,7 @@ class NativeMap {
         ch.postFrameCallback(new android.view.Choreographer.FrameCallback() {
             long last;
             @Override public void doFrame(long nanos) {
+                if (destroyed) return;                                   // this map is gone (app rebuilt): stop, never draw twice
                 try { frame(last == 0 ? 0.016 : (nanos - last) / 1e9); } catch (Throwable e) { MainActivity.logStatic("native frame: " + e); }
                 last = nanos; ch.postFrameCallback(this);
             }
@@ -426,9 +430,14 @@ class NativeMap {
         double[] p = current(android.os.SystemClock.uptimeMillis()); if (p == null) return;
         if (rX != null && rX.length > 1) {                               // navigating: the car rides exactly on the route line,
             double along = snapAlong(p[0], p[1]);                         // facing along it (no sliding sideways like on skis)
-            double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
-            carAlong = along; reversing = false; if (gl == null || !gl.ok) trimRouteAt(along);
-        } else if (lastP != null) {                                       // free drive: face the way it actually moves
+            // took another way: the car drives on its real road (not pulled back onto the route) until it is on the route again
+            offRoute = snapOff > (offRoute ? 18 : 30);
+            if (!offRoute) {
+                double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
+                carAlong = along; reversing = false; if (gl == null || !gl.ok) trimRouteAt(along);
+            }
+        }
+        if ((rX == null || rX.length <= 1 || offRoute) && lastP != null) {                                       // free drive: face the way it actually moves
             double kx = Math.cos(Math.toRadians(p[1])) * 111320, dx = (p[0] - lastP[0]) * kx, dy = (p[1] - lastP[1]) * 110540;
             if (dx * dx + dy * dy > 0.0004) {
                 p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
@@ -481,7 +490,7 @@ class NativeMap {
         if (gl != null && gl.ok) {                                   // the real 3D model, drawn natively
             double relDeg = trackOn ? (north ? p[2] : ((p[2] - camB) % 360 + 540) % 360 - 180) : p[2] - map.getCameraPosition().bearing;
             double ppm = 2 * Math.pow(2, zCur) / (156543.03 * Math.cos(Math.toRadians(p[1]))) * density * 1.5;
-            sent = new View(new float[]{ (float) relDeg, (float) (Double.isNaN(tiltCur) ? 0 : tiltCur), (float) ppm }, rX != null && rX.length > 1 ? ribbon(p, cx, cy, ppm) : null);
+            sent = new View(new float[]{ (float) relDeg, (float) (Double.isNaN(tiltCur) ? 0 : tiltCur), (float) ppm }, rX != null && rX.length > 1 && !offRoute ? ribbon(p, cx, cy, ppm) : null);
             // The map's picture can come later than this moment on a slow unit. The car is drawn for the view that is really on
             // the screen, so it stays on its road at the right angle and size while the view turns or changes 2D <-> 3D.
             View v = trackOn && shown != null && android.os.SystemClock.uptimeMillis() - shownAt < 1000 ? shown : sent;
@@ -496,6 +505,7 @@ class NativeMap {
     private volatile View sent, drawing, shown; private volatile long shownAt;   // car angle / tilt / size per map picture
 
     private double[] rX, rY, rD; private double rBack = 14, rAhead = 28; private int rIdx; private String lastLine = ""; private long lastLineAt;
+    private boolean offRoute; private double snapOff;               // metres from the route at the last snap
     private double snapAlong(double lng, double lat) {
         double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540, best = 1e18, along = 0;
         int from = Math.max(0, rIdx - 5), to = Math.min(rX.length - 1, rIdx + 120);
@@ -508,6 +518,7 @@ class NativeMap {
             if (dist < best) { best = dist; rIdx = i; along = rD[i] + (rD[i + 1] - rD[i]) * t; }
         }
         }
+        snapOff = Math.sqrt(best);
         return along;
     }
     private double[] posAt(double dist) {
@@ -607,5 +618,7 @@ class NativeMap {
     void onPause() { view.onPause(); if (gl != null) gl.onPause(); }
     void onStop() { view.onStop(); }
     void onLowMemory() { view.onLowMemory(); }
-    void onDestroy() { view.onDestroy(); }
+    private volatile boolean destroyed;
+    // a normal close (also when Android rebuilds the app) is not a crash: never let it turn the map off
+    void onDestroy() { destroyed = true; ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("starting", false).commit(); view.onDestroy(); }
 }

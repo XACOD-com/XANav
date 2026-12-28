@@ -93,6 +93,10 @@
   #turn { position: absolute; top: 2.4vh; left: 2.4vh; width: 62vh; max-width: 58%; background: var(--card);
     border-radius: 2.6vh; box-shadow: var(--shadow); padding: 2.2vh 2.6vh; display: none; gap: 2.4vh; align-items: center; }
   #turn svg { width: 10vh; height: 10vh; flex: none; }
+  #turnBar { position: absolute; left: 0; bottom: 0; height: 0.8vh; width: 100%; background: #3e86f7; transform-origin: left; transform: scaleX(0);
+    transition: transform .9s linear, opacity .4s; opacity: 0; border-radius: 0 0 2.6vh 2.6vh; }
+  #turn.soon #turnBar { opacity: 1; }
+  #turn { overflow: hidden; }
   #turnDist { font-size: 6.4vh; font-weight: 700; line-height: 1; }
   #turnBody { min-width: 0; flex: 1; }
   #turnTop { display: flex; align-items: baseline; gap: 1.4vh; white-space: nowrap; }
@@ -428,6 +432,7 @@
     </div>
     <div id="turn">
       <svg id="turnIcon" viewBox="0 0 64 64"></svg>
+      <div id="turnBar"></div>
       <div id="turnBody"><div id="turnTop"><span id="turnDist">–</span><span id="turnText"></span></div><div id="turnStreet"></div><div id="turnDest"></div></div>
     </div>
     <div id="then"></div>
@@ -1556,7 +1561,7 @@ setInterval(() => {
 }, 1500);
 function applyRoadMode() {
   if (!NATIVE || !map.getStyle()) return;
-  const mode = nav.mode === 'nav' && nav.route ? 'route' : onSmallRoad ? 'all' : 'main';
+  const mode = nav.mode === 'nav' && nav.route && !nav.off ? 'route' : onSmallRoad ? 'all' : 'main';
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
     // navigating: only the route's road (+ short pieces of the crossing roads at the next turns); otherwise main roads
@@ -1774,6 +1779,13 @@ function addOverlays() {
     mark('xa-lane-l', 'dl', 0.2, T.lane, [16, 26]); mark('xa-lane-r', 'dr', 0.2, T.lane, [16, 26]);
     mark('xa-side-l', 'l', 0.17, T.side); mark('xa-side-r', 'r', 0.17, T.side);
     map.addLayer({ id: 'xa-stubs', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.routeRoad, 'line-width': realWidth(13) } }, before);
+    // the next turn painted on the road, where it happens: a long arrow following the turn (like road arrows / Tesla)
+    map.addSource('xa-turn', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }); turnFor = '';
+    const arrowCol = night ? '#e8edf5' : '#3b4452';
+    map.addLayer({ id: 'xa-turn-line', type: 'line', source: 'xa-turn', filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': arrowCol, 'line-opacity': 0.92, 'line-width': realWidth(1.6) } }, before);
+    map.addLayer({ id: 'xa-turn-head', type: 'fill', source: 'xa-turn', filter: ['==', ['geometry-type'], 'Polygon'],
+      paint: { 'fill-color': arrowCol, 'fill-opacity': 0.92, 'fill-antialias': true } }, before);
     // Tesla: one solid blue line along the road with a thin darker edge — no glow, no arrows
     const flat = { 'line-cap': 'butt', 'line-join': 'round' };      // flat ends: the fading pieces meet without overlapping stripes
     // one smooth line that fades to fully transparent at its end (no pieces, no seams) — like Tesla
@@ -1851,9 +1863,9 @@ function buildRoute(r) {
   for (const st of r.legs[0].steps) { steps.push({ start: acc * k, step: st }); acc += st.distance; }
   return { coords, cum, total, steps, duration: r.duration };
 }
-async function startRoute(to, { sim = false, from = null, name = null } = {}) {
+async function startRoute(to, { sim = false, from = null, name = null, quiet = false } = {}) {
   const start = from ?? (gps.pos ?? car.pos);
-  $('hint').textContent = 'Finding the route…'; $('hint').style.display = 'block';
+  $('hint').textContent = quiet ? 'New route…' : 'Finding the route…'; $('hint').style.display = 'block';
   try { nav.route = await fetchRoute(start, to); }
   catch (e) {
     const why = e?.message || String(e);
@@ -1863,7 +1875,7 @@ async function startRoute(to, { sim = false, from = null, name = null } = {}) {
   }
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
-  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; applyRoadMode(); stubsFor = -1;
+  nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; applyRoadMode(); stubsFor = -1; turnFor = '-';
   destMarker?.remove(); destMarker = null;
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: to } });   // drawn by the native map: moves with it
   else { const el = document.createElement('div'); el.className = 'dest-pin';
@@ -1913,7 +1925,7 @@ async function prefetchRoute(route) {
 }
 function endRoute() {
   gps.snapped = null; gps.along = null;
-  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode(); stubsFor = -1; map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: [] }); if (NATIVE) map.N.routeLine?.('');
+  nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode(); turnFor = ''; map.getSource('xa-turn')?.setData({ type: 'FeatureCollection', features: [] }); stubsFor = -1; map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: [] }); if (NATIVE) map.N.routeLine?.('');
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route-all')?.setData(lineFC([])); map.getSource('route-left')?.setData(lineFC([]));
   $('turn').style.display = 'none'; $('then').style.display = 'none'; $('trip').style.display = 'none'; $('dock').classList.remove('nav');
@@ -1961,13 +1973,21 @@ function onFix(p) {
     catch (e) { gps.snapped = null; }
   }
   if (nav.mode === 'nav' && !nav.sim) {
-    const s = snapToRoute(pos);
-    gps.snapped = s.off < 35 ? s.point : null;          // close to the road: draw the car on it
+    const s = snapToRoute(pos), off = s.off > (nav.off ? 20 : 35);
     gps.fixAt = performance.now();
-    nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
-    gps.along = s.off < 35 ? s.along : null;
-    if (s.off > 60 && Date.now() - nav.lastReroute > 10000) {     // off the route: plan a new one
-      nav.lastReroute = Date.now(); startRoute(nav.dest);
+    if (off !== nav.off) { nav.off = off; nav.offSince = Date.now(); applyRoadMode(); }   // another way: the map's own roads come back
+    if (!off) {                                         // on the route: the car rides on it
+      gps.snapped = s.point; gps.along = s.along;
+      nav.traveled = Math.max(nav.traveled - 30, Math.min(s.along, nav.route.total));
+    } else {                                            // off it: on the real road under the car, like a free drive
+      gps.along = null;
+      try { loadRoads(pos); const r = gps.speed > 1 ? snapRoad(pos, gps.heading) : null; gps.snapped = r ? r.pos : null; gps.roadBearing = r ? r.bearing : null; }
+      catch (e) { gps.snapped = null; }
+      // a new route soon (not on a single GPS jump), never more often than every 6 s
+      if ((s.off > 45 || Date.now() - nav.offSince > 4000) && Date.now() - nav.lastReroute > 6000 && !nav.rerouting) {
+        nav.lastReroute = Date.now(); nav.rerouting = true;
+        startRoute(nav.dest, { quiet: true }).finally(() => { nav.rerouting = false; });
+      }
     }
   }
 }
@@ -2068,8 +2088,21 @@ function arrowSVG(st) {
   if (m.type === 'arrive') return `<circle cx="32" cy="24" r="12" fill="none" stroke="${c}" stroke-width="6"/><path d="M32 36v22" stroke="${c}" stroke-width="6" stroke-linecap="round"/>`;
   if (m.type === 'roundabout' || m.type === 'rotary')
     return `<circle cx="32" cy="26" r="13" fill="none" stroke="${c}" stroke-width="6"/><path d="M32 39v21" stroke="${c}" stroke-width="6" stroke-linecap="round"/><text x="32" y="32" font-size="16" font-weight="700" text-anchor="middle" fill="${c}">${m.exit || 1}</text>`;
-  const a = MOD_ANGLE[m.modifier || 'straight'] ?? 0;
-  return `<g transform="rotate(${a} 32 36)"><path d="M32 60V14" stroke="${c}" stroke-width="7" stroke-linecap="round"/><path d="M18 26 32 10 46 26" fill="none" stroke="${c}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  // the shape of the turn itself (like Tesla / Google): straight up, then bending the way to go; left = the right one mirrored
+  const mod = m.modifier || 'straight';
+  const head = (x, y, deg) => { const a = deg * Math.PI / 180, L = 12, w = 0.62;
+    const p = (s1) => `${(x - L * Math.cos(a + s1 * w)).toFixed(1)} ${(y - L * Math.sin(a + s1 * w)).toFixed(1)}`;
+    return `<path d="M${p(1)} L${x} ${y} L${p(-1)}" fill="none" stroke="${c}" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>`; };
+  const shapes = {                                     // path, arrow tip and its direction (degrees, 0 = right, -90 = up)
+    'straight': ['M32 60V14', 32, 12, -90],
+    'slight right': ['M27 60V40Q27 30 35 23L43 16', 44, 15, -45],
+    'right': ['M24 60V36Q24 24 36 24H50', 52, 24, 0],
+    'sharp right': ['M22 60V26Q22 14 32 18L46 36', 47, 37, 52],
+    'uturn': ['M42 60V26Q42 12 30 12Q18 12 18 26V44', 18, 46, 90],
+  };
+  const key = mod.replace('left', 'right') in shapes ? mod.replace('left', 'right') : 'straight', [d, tx, ty, deg] = shapes[key];
+  const g = `<path d="${d}" fill="none" stroke="${c}" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>${head(tx, ty, deg)}`;
+  return /left/.test(mod) ? `<g transform="translate(64 0) scale(-1 1)">${g}</g>` : g;
 }
 const fmtDist = m => m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.max(10, Math.round(m / 10) * 10)} m`;
 
@@ -2266,6 +2299,7 @@ function applyLite() {
 try { perf.level = Math.min(2, Number(localStorage.getItem('xa.perf')) || 0); } catch (e) {}
 let follow = true, is3D = true, mult = 1, camPitch = 60, camZoom = ZOOM_3D, shownBearing = 0;
 let simSpeed = 0, last = performance.now(), lastLine = 0;
+window.__xaNav = () => nav;                         // for tests from a laptop (jump the demo drive to a turn)
 function goFollow() { follow = true; $('recenter').style.display = 'none'; camPitch = map.getPitch(); camZoom = map.getZoom(); if (NATIVE) { lastTrack = ''; } }
 
 function tick(now) {
@@ -2332,6 +2366,23 @@ let stubsFor = -1;                               // -1: start over (new route, n
 const stubs = { m: new Map(), at: 0 };
 // Crossing roads at the turns. They come in long before they can be seen, and a passed one stays until it is really out of
 // view behind the car (90 m), so nothing on the screen ever pops away.
+let turnFor = '';
+function updateTurnArrow(ni, toTurn) {
+  const r = nav.route, st = r.steps[ni]?.step, m = st?.maneuver, mod = m?.modifier || 'straight';
+  const turn = m && m.type !== 'arrive' && m.type !== 'depart' && mod !== 'straight' && toTurn < 350;
+  const id = turn ? ni + '' : '';
+  if (id === turnFor) return; turnFor = id;
+  const src = map.getSource('xa-turn'); if (!src) return;
+  if (!turn) { src.setData({ type: 'FeatureCollection', features: [] }); return; }
+  const s0 = r.steps[ni].start, a = Math.max(0, s0 - 26), b = Math.min(r.total, s0 + (mod === 'uturn' ? 14 : 17)), c = [pointAt(a + 0.01).pos];
+  for (let j = 0; j < r.coords.length; j++) if (r.cum[j] > a && r.cum[j] < b) c.push(r.coords[j]);
+  const end = pointAt(b).pos, before = c[c.length - 1], br = bearingOf(dist(before, end) > 0.5 ? before : pointAt(b - 3).pos, end);
+  c.push(end);
+  const tip = offsetPos(end, br, 5), wing = 2.4;
+  src.setData({ type: 'FeatureCollection', features: [
+    { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } },
+    { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[offsetPos(end, br - 90, wing), tip, offsetPos(end, br + 90, wing), offsetPos(end, br - 90, wing)]] } } ] });
+}
 function updateStubs(ni) {
   if (!NATIVE) return;
   const now = performance.now(), r = nav.route; let changed = false;
@@ -2357,7 +2408,9 @@ function updateStubs(ni) {
 }
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
-  updateStubs(ni); refineKinds();
+  updateStubs(ni); refineKinds(); if (NATIVE) updateTurnArrow(ni, toTurn);
+  $('turn').classList.toggle('soon', toTurn < 300 && st.maneuver?.type !== 'arrive');
+  $('turnBar').style.transform = `scaleX(${Math.max(0, Math.min(1, 1 - toTurn / 300)).toFixed(3)})`;
   if (NATIVE) { const t = trafficAhead(); if (t !== sentTraffic) { sentTraffic = t; map.N.routeColor?.({ light: 0x3c85f7, mod: 0xf59e0b, heavy: 0xef4444 }[t]); } }
   $('turnIcon').innerHTML = arrowSVG(st);
   $('turnDist').textContent = fmtDist(toTurn);

@@ -757,6 +757,11 @@ public class MainActivity extends Activity {
         return toMap ? nmap.view.dispatchTouchEvent(ev) : super.dispatchTouchEvent(ev);
     }
 
+    // window made smaller / bigger (minimize, split screen) without rebuilding the app: the map and the car fit the new size
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (root != null) root.post(() -> { for (int i = 0; i < root.getChildCount(); i++) root.getChildAt(i).requestLayout(); root.requestLayout(); });
+    }
     @Override protected void onStart() { super.onStart(); if (nmap != null) nmap.onStart(); }
     @Override protected void onStop() { if (nmap != null) nmap.onStop(); super.onStop(); }
     @Override protected void onPause() { if (nmap != null) nmap.onPause(); super.onPause(); }
