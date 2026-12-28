@@ -1559,17 +1559,28 @@ setInterval(() => {
   smallVotes = small === onSmallRoad ? 0 : smallVotes + 1;             // three times in a row: really changed road
   if (smallVotes >= (small ? 3 : 12)) { smallVotes = 0; onSmallRoad = small; applyRoadMode(); }   // leaving: only once the small street is far behind
 }, 1500);
+// The map's own roads are always the roads on screen (also while navigating); our own drawn road shape is not used.
+// Small streets show when the car is on one, or when the route runs through one soon. Only what is in view is loaded.
+const OWN_ROAD = ['route-road-edge', 'route-road', 'xa-lane-l', 'xa-lane-r', 'xa-side-l', 'xa-side-r', 'xa-stubs', 'xa-stubs-edge'];
+function wantRoadMode() {
+  if (nav.mode === 'nav' && nav.route && !nav.off) {
+    const k = routeKinds(nav.route), i = Math.floor(nav.traveled / 20);
+    for (let j = Math.max(0, i - 2); j <= i + 8 && j < k.length; j++) if (k[j] === 'street' || k[j] === 'alley') return 'all';
+    return 'main';
+  }
+  return onSmallRoad ? 'all' : 'main';
+}
 function applyRoadMode() {
   if (!NATIVE || !map.getStyle()) return;
-  const mode = nav.mode === 'nav' && nav.route && !nav.off ? 'route' : onSmallRoad ? 'all' : 'main';
+  const mode = wantRoadMode();
   for (const l of map.getStyle().layers) {
     if (!ROAD_LAYER.test(l.id)) continue;
-    // navigating: only the route's road (+ short pieces of the crossing roads at the next turns); otherwise main roads
-    map.setLayoutProperty(l.id, 'visibility', mode === 'route' ? 'none' : 'visible');
+    map.setLayoutProperty(l.id, 'visibility', 'visible');
     if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
-  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', mode === 'route' ? 'none' : 'visible');
-  if (map.getLayer('xa-free-small')) { map.setLayoutProperty('xa-free-small', 'visibility', mode === 'route' ? 'none' : 'visible'); map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0); }
+  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible');
+  if (map.getLayer('xa-free-small')) { map.setLayoutProperty('xa-free-small', 'visibility', 'visible'); map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0); }
+  for (const id of OWN_ROAD) if (map.getLayer(id) && map.getLayer(id).layout?.visibility !== 'none') map.setLayoutProperty(id, 'visibility', 'none');
   roadMode = mode;
 }
 // Tesla-like palettes for the native map (dark: charcoal ground, grey roads; light: pale grey ground, white roads; blue route)
@@ -2408,7 +2419,7 @@ function updateStubs(ni) {
 }
 function updateNavUI(now) {
   const r = nav.route, ni = nextStep(), toTurn = Math.max(0, r.steps[ni].start - nav.traveled), st = r.steps[ni].step;
-  updateStubs(ni); refineKinds(); if (NATIVE) updateTurnArrow(ni, toTurn);
+  refineKinds(); if (NATIVE) { updateTurnArrow(ni, toTurn); if (wantRoadMode() !== roadMode) applyRoadMode(); }
   $('turn').classList.toggle('soon', toTurn < 300 && st.maneuver?.type !== 'arrive');
   $('turnBar').style.transform = `scaleX(${Math.max(0, Math.min(1, 1 - toTurn / 300)).toFixed(3)})`;
   if (NATIVE) { const t = trafficAhead(); if (t !== sentTraffic) { sentTraffic = t; map.N.routeColor?.({ light: 0x3c85f7, mod: 0xf59e0b, heavy: 0xef4444 }[t]); } }
