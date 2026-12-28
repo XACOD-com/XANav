@@ -331,6 +331,10 @@
   #turnDist { font-size: 5.6vh; }
   #turnStreet { font-size: 3.4vh; }
   #then { top: 21vh; left: 2vh; border-radius: 1.8vh; font-size: 2.2vh; }
+  /* narrow window (split screen): speed + limit sit above the bar instead of under it; nothing runs off the edge */
+  #dock { max-width: calc(100vw - 4vh); overflow-x: auto; overflow-y: hidden; box-sizing: border-box; }
+  #turn { max-width: calc(100vw - 13vh); box-sizing: border-box; }
+  .narrow #speedCard, .narrow #limit { bottom: 14vh; }
   /* "Navigate" search pill top-left when there is no route */
   #hint { top: 2vh; left: 2vh; transform: none; border-radius: 3vh; padding: 1.8vh 3vh; font-size: 2.6vh; font-weight: 600; }
   /* right column: smaller glass buttons */
@@ -1977,12 +1981,25 @@ const gps = { snapped: null, pos: null, heading: null, speed: 0, acc: null, last
 function onFix(p) {
   const pos = [p.coords.longitude, p.coords.latitude];
   window.ld?.('gps', 'ok', 'GPS', 'location found · ±' + Math.round(p.coords.accuracy || 0) + ' m');
-  gps.acc = p.coords.accuracy; gps.speed = Math.max(0, p.coords.speed ?? 0);
-  if (p.coords.heading != null && !isNaN(p.coords.heading) && gps.speed > 1.5) gps.heading = p.coords.heading;
-  else if (gps.last && dist(gps.last, pos) > 4) gps.heading = bearingOf(gps.last, pos);
-  if (!gps.last || dist(gps.last, pos) > 4) gps.last = pos;
+  const tFix = performance.now(), raw = Math.max(0, p.coords.speed ?? 0), acc = p.coords.accuracy || 10;
+  // GPS jump (a point far off that the car could not have driven to): skip it; 4 in a row = the car really is there
+  if (gps.pos && gps.fixAt && !nav.sim) {
+    const dtj = (tFix - gps.fixAt) / 1000, dj = dist(gps.pos, pos), lim = Math.max(15, (gps.speed || 0) * 1.6 + 8);
+    if (dtj < 4 && dj > Math.max(25, acc) && dj / Math.max(dtj, 0.5) > lim && (gps.jumps = (gps.jumps || 0) + 1) < 4) return;
+  }
+  gps.jumps = 0;
+  gps.acc = acc;
+  // speed: the unit's own; if it says 0 (some do while driving), from real movement over the last ~3 s
+  { gps.hist = (gps.hist || []).filter(h => tFix - h.t < 3500); gps.hist.push({ t: tFix, p: pos });
+    const h0 = gps.hist[0]; let derived = 0;
+    if (tFix - h0.t > 1500) { const d = dist(h0.p, pos); if (d > Math.max(8, Math.min(acc, 25))) derived = d / ((tFix - h0.t) / 1000); }
+    const want = raw > 0.3 ? raw : derived;
+    gps.speed = (gps.speed || 0) + (want - (gps.speed || 0)) * 0.6; if (want < 0.3 && gps.speed < 0.8) gps.speed = 0; }
+  if (p.coords.heading != null && !isNaN(p.coords.heading) && raw > 1.5) gps.heading = p.coords.heading;
+  else if (gps.last && dist(gps.last, pos) > Math.max(6, Math.min(acc, 20))) gps.heading = bearingOf(gps.last, pos);   // noise of a slow / stopped car is no direction
+  if (!gps.last || dist(gps.last, pos) > Math.max(6, Math.min(acc, 20))) gps.last = pos;
   // real movement between fixes: some GPS units report speed 0 while driving; this never does
-  { const t = performance.now(), q = gps.prevFix; let mv = gps.speed;
+  { const t = tFix, q = gps.prevFix; let mv = raw;
     if (q) { const dt = (t - q.t) / 1000; if (dt > 0.3 && dt < 5) mv = Math.max(mv, dist(q.p, pos) / dt); }
     gps.prevFix = { p: pos, t }; gps.moving = mv; }
   const first = !gps.pos; gps.pos = pos; gps.fixAt = performance.now();
@@ -2416,7 +2433,9 @@ function tick(now) {
     speedKmh = gps.speed * 3.6;
   }
   const prevBearing = car.bearing;
-  car.bearing += angDiff(car.bearing, targetBearing) * Math.min(1, dt * 6);
+  let dB = angDiff(car.bearing, targetBearing) * Math.min(1, dt * 6);
+  if (!nav.sim) { const maxR = 150 * dt; dB = Math.max(-maxR, Math.min(maxR, dB)); }   // a real car cannot spin: one bad point turns it a little, not sideways
+  car.bearing += dB;
   updateWheels(dt, speedKmh / 3.6, dt > 0 ? angDiff(prevBearing, car.bearing) / dt : 0);
   shownBearing += angDiff(shownBearing, car.bearing) * Math.min(1, dt * 2.5);
 
@@ -2655,6 +2674,13 @@ let ticking = false; const startTick = () => { if (!ticking) { ticking = true; r
 setTimeout(() => { if (!ready.map) { ready.car = true; mapUsable(); } }, 40000);
 map.once('load', mapUsable);
 window.addEventListener('resize', setPad);
+// speed + limit beside the bar when there is room, above it in a narrow window
+function fitLayout() {
+  const d = $('dock').getBoundingClientRect(); let right = 0;
+  for (const id of ['speedCard', 'limit']) { const e = $(id); if (e && e.offsetParent !== null) right = Math.max(right, e.getBoundingClientRect().right); }
+  document.documentElement.classList.toggle('narrow', d.width > 0 && d.left < right + 8);
+}
+window.addEventListener('resize', fitLayout); setInterval(fitLayout, 1000);
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 5); }, 1000);
 $('clock').textContent = new Date().toTimeString().slice(0, 5);
 

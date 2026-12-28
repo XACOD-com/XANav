@@ -439,23 +439,27 @@ class NativeMap {
             // took another way: the car drives on its real road (not pulled back onto the route) until it is on the route again
             boolean was = offRoute;
             offRoute = forceOff || snapOff > (offRoute ? 18 : 30);
-            if (offRoute && !was) { carH = Double.NaN; reversing = false; }   // leaving the route: face the real way of moving from now
+            if (offRoute && !was) { carH = Double.NaN; reversing = false; hdRef = null; movH = Double.NaN; }   // leaving the route: face the real way of moving from now
             if (!offRoute) {
                 double[] q = posAt(along); p = new double[]{ q[0], q[1], bearingAt(along) };
                 carAlong = along; reversing = false; if (gl == null || !gl.ok) trimRouteAt(along);
             }
         }
         if ((rX == null || rX.length <= 1 || offRoute) && lastP != null) {                                       // free drive: face the way it actually moves
-            double kx = Math.cos(Math.toRadians(p[1])) * 111320, dx = (p[0] - lastP[0]) * kx, dy = (p[1] - lastP[1]) * 110540;
-            if (dx * dx + dy * dy > 0.0004) {
-                p[2] = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+            // measured over 3 m of real movement, not frame by frame: a small sideways correction of the GPS is no turn
+            if (hdRef == null) hdRef = new double[]{ p[0], p[1], android.os.SystemClock.uptimeMillis() };
+            double kx = Math.cos(Math.toRadians(p[1])) * 111320, dx = (p[0] - hdRef[0]) * kx, dy = (p[1] - hdRef[1]) * 110540;
+            if (dx * dx + dy * dy > 9) {
+                double secs = Math.max(0.05, (android.os.SystemClock.uptimeMillis() - hdRef[2]) / 1000.0);
+                movH = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
                 // slow and suddenly moving straight backwards: the car is reversing (a U-turn comes round bit by bit), keep facing forward
-                double v = Math.sqrt(dx * dx + dy * dy) / Math.max(dt, 1e-3), off = Double.isNaN(carH) ? 0 : Math.abs(((p[2] - carH) % 360 + 540) % 360 - 180);
+                double v = Math.sqrt(dx * dx + dy * dy) / secs, off = Double.isNaN(carH) ? 0 : Math.abs(((movH - carH) % 360 + 540) % 360 - 180);
                 reversing = v < (reversing ? 8 : 6) && off > (reversing ? 90 : 140);
-                if (reversing) p[2] = (p[2] + 180) % 360;
+                if (reversing) movH = (movH + 180) % 360;
+                hdRef = new double[]{ p[0], p[1], android.os.SystemClock.uptimeMillis() };
             }
-            else if (!Double.isNaN(carH)) p[2] = carH;
-        }
+            if (!Double.isNaN(movH)) p[2] = movH; else if (!Double.isNaN(carH)) p[2] = carH;
+        } else { hdRef = null; movH = Double.NaN; }
         if (lastP != null && dt > 0) {                                  // wheels: roll with the distance moved, steer with the turn rate
             double kx = Math.cos(Math.toRadians(p[1])) * 111320, mx = (p[0] - lastP[0]) * kx, my = (p[1] - lastP[1]) * 110540;
             double moved = Math.sqrt(mx * mx + my * my), speed = moved / dt;
@@ -467,7 +471,8 @@ class NativeMap {
         }
         lastP = new double[]{ p[0], p[1] };
         double dh = ((p[2] - (Double.isNaN(carH) ? p[2] : carH)) % 360 + 540) % 360 - 180;
-        carH = Double.isNaN(carH) ? p[2] : (carH + dh * (1 - Math.exp(-dt * 7)) + 360) % 360;   // turns like a car, not in steps
+        dh *= 1 - Math.exp(-dt * 7); double maxTurn = 160 * dt; dh = Math.max(-maxTurn, Math.min(maxTurn, dh));   // a real car cannot spin
+        carH = Double.isNaN(carH) ? p[2] : (carH + dh + 360) % 360;   // turns like a car, not in steps
         p[2] = carH;
         boolean north = tiltT < 1;                                   // 2D: north up
         int w = view.getWidth(), h = view.getHeight();
@@ -507,7 +512,7 @@ class NativeMap {
         }
         carImg.setTranslationX(cx - carImg.getWidth() / 2f); carImg.setTranslationY(cy - carImg.getHeight() / 2f); carImg.setRotation(rot);
     }
-    private double[] lastP; private double carH = Double.NaN, wheelSpin, wheelSteer;
+    private double[] lastP, hdRef; private double carH = Double.NaN, movH = Double.NaN, wheelSpin, wheelSteer;
     private CarGL gl;
     private static class View { final float[] v, rib; View(float[] v, float[] rib) { this.v = v; this.rib = rib; } }
     private volatile View sent, drawing, shown; private volatile long shownAt;   // car angle / tilt / size per map picture

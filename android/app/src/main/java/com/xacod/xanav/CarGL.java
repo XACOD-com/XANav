@@ -296,6 +296,12 @@ class CarGL extends GLSurfaceView implements GLSurfaceView.Renderer {
         } catch (Throwable e) { ok = false; failed = true; MainActivity.logStatic("3D car (GL): " + e); }
     }
 
+    // split screen / smaller window: the drawing surface kept its full-screen size (car drawn off to the right or not at all);
+    // pin it to the view's real size so it is rebuilt at once
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        if (w > 0 && h > 0) getHolder().setFixedSize(w, h);
+    }
     @Override public void onSurfaceChanged(GL10 unused, int w, int h) { sw = w; sh = h; GLES20.glViewport(0, 0, w, h); }
 
     private final FloatBuffer quad = ByteBuffer.allocateDirect(4 * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
