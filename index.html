@@ -335,6 +335,13 @@
   #dock { max-width: calc(100vw - 4vh); overflow-x: auto; overflow-y: hidden; box-sizing: border-box; }
   #turn { max-width: calc(100vw - 13vh); box-sizing: border-box; }
   .narrow #speedCard, .narrow #limit { bottom: 14vh; }
+  #slope { position: absolute; left: 2vh; bottom: 16.5vh; display: flex; align-items: center; gap: 1.2vh; padding: 1vh 1.6vh; border-radius: 2vh;
+    background: var(--card); box-shadow: var(--shadow); color: #f59e0b; }
+  #slope svg { width: 4.4vh; height: 4.4vh; }
+  #slope.down { color: #38bdf8; } #slope.down svg { transform: scaleX(-1); }
+  #slope div { display: flex; flex-direction: column; line-height: 1.1; color: var(--text, inherit); }
+  #slope b { font-size: 3vh; font-weight: 800; } #slope span { font-size: 1.7vh; opacity: .7; }
+  .narrow #slope { bottom: 28.5vh; }
   html.mlow #music { top: 20.8vh !important; }        /* small screen while navigating: the player goes under the turn card */
   /* "Navigate" search pill top-left when there is no route */
   #hint { top: 2vh; left: 2vh; transform: none; border-radius: 3vh; padding: 1.8vh 3vh; font-size: 2.6vh; font-weight: 600; }
@@ -418,6 +425,7 @@
       <div id="speedVal">0</div><div id="speedUnit">km/h</div>
       <div id="gpsLine"><span id="gpsDot"></span><span id="gpsText">…</span></div>
     </div>
+    <div id="slope" style="display:none"><svg viewBox="0 0 24 24"><path d="M2 20 L22 6 L22 20 Z" fill="currentColor"/></svg><div><b id="slopeVal">0%</b><span id="slopeTxt">Uphill</span></div></div>
     <div id="signals">
       <svg id="sigL" viewBox="0 0 48 48"><path d="M4 24 22 8v10h22v12H22v10z"/></svg>
       <svg id="sigR" viewBox="0 0 48 48"><path d="M44 24 26 8v10H4v12h22v10z"/></svg>
@@ -1160,7 +1168,7 @@ map = NATIVE ? new NativeMapProxy({ style: STYLE_URL, center: FALLBACK, zoom: ZO
   center: FALLBACK, zoom: ZOOM_3D, pitch: 60, maxPitch: 70, attributionControl: false,
 });
 window.xanavMap = map;                          // for tests
-const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * (NATIVE ? 0.42 : 0.66)), bottom: 0, left: 0, right: 0 });
+const setPad = () => map.setPadding({ top: Math.round($('mapWrap').clientHeight * (NATIVE ? 0.52 : 0.66)), bottom: 0, left: 0, right: 0 });
 
 const car = { pos: FALLBACK.slice(), bearing: 0 };
 const carLayer = {
@@ -1586,9 +1594,6 @@ setInterval(() => {
 }, 1500);
 // The map's own roads are always the roads on screen (also while navigating); our own drawn road shape is not used.
 // Small streets show when the car is on one, or when the route runs through one soon. Only what is in view is loaded.
-// lane-line layers: one dashed line along the middle of each road (no guessed lane counts): [id, road classes, gap (0 = one line)]
-const XA_FREE = [['xa-free-big', ['motorway', 'trunk', 'primary'], 0], ['xa-free-sec', ['secondary', 'tertiary'], 0],
-  ['xa-free-small', ['minor'], 0], ['xa-free-ramp', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], 0]];
 const OWN_ROAD = ['route-road-edge', 'route-road', 'xa-lane-l', 'xa-lane-r', 'xa-side-l', 'xa-side-r', 'xa-stubs', 'xa-stubs-edge'];
 function wantRoadMode() {
   if (nav.mode === 'nav' && nav.route && !nav.off) {
@@ -1606,8 +1611,6 @@ function applyRoadMode() {
     map.setLayoutProperty(l.id, 'visibility', 'visible');
     if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
-  for (const [id] of XA_FREE) for (const v of [id, id + '-br']) if (map.getLayer(v)) {
-    map.setLayoutProperty(v, 'visibility', 'visible'); if (id === 'xa-free-small') map.setPaintProperty(v, 'line-opacity', mode === 'all' ? 1 : 0); }
   for (const id of OWN_ROAD) if (map.getLayer(id) && map.getLayer(id).layout?.visibility !== 'none') map.setLayoutProperty(id, 'visibility', 'none');
   roadMode = mode;
 }
@@ -1628,7 +1631,7 @@ function tuneStyle() {
   for (const l of map.getStyle().layers) {
     if (NATIVE && CALM_HIDE.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
     // native map on a weak unit: skip what costs the most to draw (3D buildings, striped / patterned areas) — smooth first
-    if (NATIVE && (l.type === 'fill-extrusion' || l.paint?.['fill-pattern'] || l.paint?.['line-pattern'] || l.paint?.['fill-extrusion-pattern'])) {
+    if (NATIVE && !/^xa-/.test(l.id) && (l.type === 'fill-extrusion' || l.paint?.['fill-pattern'] || l.paint?.['line-pattern'] || l.paint?.['fill-extrusion-pattern'])) {
       map.setLayoutProperty(l.id, 'visibility', 'none'); continue;
     }
     if (l.type === 'symbol' && /shield/.test(l.id)) { map.setLayoutProperty(l.id, 'visibility', 'none'); continue; }
@@ -1668,7 +1671,7 @@ function streetTraffic(name) {
   return 'light';
 }
 // Tesla: only a short blue stretch ahead of the car, fading out at its end
-const AHEAD_SOLID = 10, AHEAD_FADE = 75, FADE_STEPS = 10, AHEAD_BACK = 4;   // starts under the car, melts away ahead, like Tesla
+const AHEAD_SOLID = 30, AHEAD_FADE = 170, FADE_STEPS = 10, AHEAD_BACK = 4;   // starts under the car, melts away ahead, like Tesla
 // The router's line has corners every 10-20 m; drawn as wide as a road they look broken. Every corner is rounded, and the
 // distances along the route stay the same, so the car, the turns and the blue line all follow the same soft curve.
 function smoothRoute(c, d, R = 14) {
@@ -1691,6 +1694,10 @@ function smoothRoute(c, d, R = 14) {
 }
 // What kind of road each part of the route is, so it is drawn like the road you are really on. First from the street's name,
 // then (as the map around the car loads) from the map itself. w: width, o: road middle from the car, l / r: painted sides, d: dashes
+// the one lane line along the road you are on (see updateMyRoad)
+const MYROAD = { fc: { type: 'FeatureCollection', features: [] }, t: 0 };
+// raised 3D bridges (see updateBridges)
+const BR3D = { fc: { type: 'FeatureCollection', features: [] }, at: null, route: null, under: false, dark: null, t: 0, polys: [] };
 const KINDS = {
   big:    { w: 17,   o: 0,    p: 1, l: -7.9, r: 7.9, dl: -2.8, dr: 2.8 },      // highway: three lanes, car in the middle one
   main:   { w: 11.6, o: -2.8, p: 1, l: -8.1, r: 2.6, dl: -2.8 },              // main street: two lanes, car in the right one
@@ -1817,11 +1824,15 @@ function addOverlays() {
       map.addLayer({ id: 'xa-bridge-rail', type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: br, layout: { 'line-cap': 'butt', 'line-join': 'round' },
         paint: { 'line-color': T.side, 'line-width': realWidth(0.6), 'line-gap-width': realWidthOf(bridgeW) } }, before);
     }
-    if (map.style.sources[VECTOR_SRC]) for (const onBridge of [false, true]) for (const [id, cls, gap] of XA_FREE)
-      map.addLayer({ id: onBridge ? id + '-br' : id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15,
-        filter: ['all', ['match', ['get', 'class'], cls, true, false], id === 'xa-free-ramp' ? ['==', ['get', 'ramp'], 1] : ['!=', ['get', 'ramp'], 1], onBridge ? ['==', ['get', 'brunnel'], 'bridge'] : ['!=', ['get', 'brunnel'], 'bridge']],
-        layout: { 'line-cap': 'butt', 'line-join': 'round' },
-        paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), ...(gap ? { 'line-gap-width': realWidth(gap - 0.2) } : {}), 'line-dasharray': [16, 26] } }, onBridge ? before : firstBridge);
+    // real raised bridges: a 3D deck floating above the road below, with low walls along its edges (built by updateBridges)
+    map.addSource('xa-bridge3d', { type: 'geojson', data: BR3D.fc });
+    map.addLayer({ id: 'xa-bridge3d', type: 'fill-extrusion', source: 'xa-bridge3d', minzoom: 14,
+      paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': BR3D.under ? 0.4 : 1 } }, before);
+    BR3D.dark = night;
+    // one dashed line only: along the middle of the road you are on, ahead of the car (built by updateMyRoad)
+    map.addSource('xa-myroad', { type: 'geojson', data: MYROAD.fc });
+    map.addLayer({ id: 'xa-myroad', type: 'line', source: 'xa-myroad', minzoom: 14, layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': T.lane, 'line-width': realWidth(0.25), 'line-dasharray': [16, 26] } }, before);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(14.5) } }, before);
@@ -2011,6 +2022,20 @@ function snapToRoute(p) {                 // nearest point on the route -> dista
 
 // ================= GPS (head unit GPS on Android, Wi-Fi location on a Mac) =================
 const gps = { snapped: null, pos: null, heading: null, speed: 0, acc: null, last: null };
+// ---- uphill / downhill: the GPS height over the last ~150 m driven; shown when the road climbs or falls 4 % or more ----
+const SLOPE = { last: null, alt: null, d: 0, hist: [], shown: 0 };
+function slopeFix(pos, alt, acc) {
+  if (alt == null || !isFinite(alt) || acc > 30 || nav.sim) return;
+  if (SLOPE.last) { const m = dist(SLOPE.last, pos); if (m < 3) return; SLOPE.d += Math.min(m, 60); }
+  SLOPE.last = pos; SLOPE.alt = SLOPE.alt == null ? alt : SLOPE.alt + (alt - SLOPE.alt) * 0.35;   // calm the GPS height down
+  SLOPE.hist.push([SLOPE.d, SLOPE.alt]); while (SLOPE.hist.length > 2 && SLOPE.d - SLOPE.hist[1][0] > 150) SLOPE.hist.shift();
+  const h0 = SLOPE.hist[0], run = SLOPE.d - h0[0]; let g = run > 80 ? (SLOPE.alt - h0[1]) / run : 0;
+  const moving = Math.max(gps.speed || 0, gps.moving || 0) > 4;           // above ~15 km/h
+  const want = !moving ? 0 : Math.abs(g) >= 0.04 ? Math.sign(g) : (Math.abs(g) < 0.025 ? 0 : SLOPE.shown);
+  const el = $('slope'); if (!el) return;
+  SLOPE.shown = want; el.style.display = want ? 'flex' : 'none';
+  if (want) { el.classList.toggle('down', want < 0); $('slopeVal').textContent = Math.round(Math.abs(g) * 100) + '%'; $('slopeTxt').textContent = want > 0 ? 'Uphill' : 'Downhill'; }
+}
 function onFix(p) {
   const pos = [p.coords.longitude, p.coords.latitude];
   window.ld?.('gps', 'ok', 'GPS', 'location found · ±' + Math.round(p.coords.accuracy || 0) + ' m');
@@ -2021,6 +2046,7 @@ function onFix(p) {
     if (dtj < 4 && dj > Math.max(25, acc) && dj / Math.max(dtj, 0.5) > lim && (gps.jumps = (gps.jumps || 0) + 1) < 4) return;
   }
   gps.jumps = 0;
+  slopeFix(pos, p.coords.altitude, acc);
   gps.acc = acc;
   // speed: the unit's own; if it says 0 (some do while driving), from real movement over the last ~3 s
   { gps.hist = (gps.hist || []).filter(h => tFix - h.t < 3500); gps.hist.push({ t: tFix, p: pos });
@@ -2124,6 +2150,106 @@ function snapRoad(p, heading, maxOff = 18) {
 }
 
 window.__xaTest = { roads, snapRoad, loadRoads, car, gps, map };   // for tests
+// ---- raised bridges: each bridge piece of the map becomes a floating 3D deck at its level (OSM layer 1, 2, 3…: 6 m each) ----
+// a bridge your route goes over stays flat (the blue line must stay visible); passing under a deck makes it see-through
+const BR_W = { motorway: 22, trunk: 16, primary: 16, secondary: 12, tertiary: 12, minor: 8, service: 5 };
+function updateBridges() {
+  if (!NATIVE || !map.getSource('xa-bridge3d')) return;
+  const p = car.pos, now = performance.now();
+  const routeChanged = BR3D.route !== nav.route, nightChanged = BR3D.dark !== night;
+  if (!routeChanged && !nightChanged && BR3D.at && dist(BR3D.at, p) < 150 && now - BR3D.t < 20000) { bridgeUnder(); return; }
+  if (!map.getSource(VECTOR_SRC)) return;
+  let feats = []; try { feats = map.querySourceFeatures(VECTOR_SRC, { sourceLayer: 'transportation' }); } catch (e) { return; }
+  BR3D.at = p.slice(); BR3D.t = now; BR3D.route = nav.route; BR3D.dark = night;
+  const kx = Math.cos(rad(p[1])) * 111320, ky = 110540, toLL = (x, y) => [p[0] + x / kx, p[1] + y / ky];
+  const r = nav.route, onRoute = (x, y) => {                          // is this point on the route line (within 10 m)?
+    if (!r) return false;
+    for (let i = 1; i < r.coords.length; i++) {
+      const ax = (r.coords[i - 1][0] - p[0]) * kx, ay = (r.coords[i - 1][1] - p[1]) * ky, bx = (r.coords[i][0] - p[0]) * kx, by = (r.coords[i][1] - p[1]) * ky;
+      if ((ax < x - 60 && bx < x - 60) || (ax > x + 60 && bx > x + 60) || (ay < y - 60 && by < y - 60) || (ay > y + 60 && by > y + 60)) continue;
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L));
+      if (Math.hypot(x - ax - dx * t, y - ay - dy * t) < 10) return true;
+    }
+    return false;
+  };
+  const T = night ? TESLA.dark : TESLA.light, deck = night ? '#33373d' : '#eef0f3', wall = night ? '#6d737c' : '#c3c8cf';
+  const out = [], seen = new Set(), polys = [];
+  const quad = (ax, ay, bx, by, o0, o1, base, top, c) => {           // a strip beside the line from offset o0 to o1 (metres, + = right)
+    const L = Math.hypot(bx - ax, by - ay) || 1, nx = (by - ay) / L, ny = -(bx - ax) / L, ex = (bx - ax) / L * 0.6, ey = (by - ay) / L * 0.6;
+    const ring = [toLL(ax - ex + nx * o0, ay - ey + ny * o0), toLL(bx + ex + nx * o0, by + ey + ny * o0), toLL(bx + ex + nx * o1, by + ey + ny * o1), toLL(ax - ex + nx * o1, ay - ey + ny * o1)];
+    ring.push(ring[0]); out.push({ type: 'Feature', properties: { b: base, h: top, c }, geometry: { type: 'Polygon', coordinates: [ring] } });
+    return ring;
+  };
+  for (const f of feats) {
+    const pr = f.properties || {}; if (pr.brunnel !== 'bridge' || !BR_W[pr.class] || pr.ramp === 1) continue;
+    const hw = BR_W[pr.class] * CAR_VISUAL_SCALE / 2, g = f.geometry;
+    for (const line of g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []) for (let i = 1; i < line.length; i++) {
+      const ax = (line[i - 1][0] - p[0]) * kx, ay = (line[i - 1][1] - p[1]) * ky, bx = (line[i][0] - p[0]) * kx, by = (line[i][1] - p[1]) * ky;
+      if (Math.min(Math.abs(ax), Math.abs(bx)) > 600 || Math.min(Math.abs(ay), Math.abs(by)) > 600) continue;
+      const k = Math.round(ax) + ',' + Math.round(ay) + ',' + Math.round(bx) + ',' + Math.round(by); if (seen.has(k)) continue; seen.add(k);
+      if (onRoute((ax + bx) / 2, (ay + by) / 2)) continue;           // our own bridge on the route: stays flat
+      const lv = Math.max(1, Math.min(5, parseInt(pr.layer) || 1)), top = 6 * lv;   // every level of a stacked interchange: 6 m per level
+      polys.push({ ring: quad(ax, ay, bx, by, -hw, hw, top - 1, top, deck), br: Math.atan2(bx - ax, by - ay) * 180 / Math.PI });   // the deck, 1 m thick
+      quad(ax, ay, bx, by, -hw, -hw + 0.5, top, top + 1, wall); quad(ax, ay, bx, by, hw - 0.5, hw, top, top + 1, wall);   // low walls on both edges
+    }
+  }
+  BR3D.polys = polys; BR3D.fc = { type: 'FeatureCollection', features: out };
+  map.getSource('xa-bridge3d').setData(BR3D.fc); bridgeUnder(true);
+}
+function bridgeUnder(force) {                                          // the car under a raised deck: make the decks see-through
+  const p = car.pos, inside = BR3D.polys.some(({ ring, br }) => {
+    const a = Math.abs(angDiff(car.bearing, br)); if (a < 35 || a > 145) return false;   // driving along it: we are on this bridge, not under
+    let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) c = !c;
+    } return c; });
+  if (inside === BR3D.under && !force) return;
+  BR3D.under = inside; if (map.getLayer('xa-bridge3d')) map.setPaintProperty('xa-bridge3d', 'fill-extrusion-opacity', inside ? 0.4 : 1);
+}
+setInterval(() => { if (map.isStyleLoaded()) updateBridges(); }, 700);
+window.__xaBridges = BR3D;
+// ---- the road you are on: follow its pieces from the car forward (~350 m) and back (~40 m), never into a side road ----
+function updateMyRoad() {
+  if (!NATIVE || !map.getSource('xa-myroad')) return;
+  if (MYROAD.at && MYROAD.fc.features.length && dist(MYROAD.at, car.pos) < 30) return;   // rebuilt every ~30 m only
+  const segs = roads.segs; if (!roads.o || !segs.length) return;
+  const kx = roads.kx, ky = roads.ky, o = roads.o, px = (car.pos[0] - o[0]) * kx, py = (car.pos[1] - o[1]) * ky;
+  const near = (x, y, s) => { const dx = s[2] - s[0], dy = s[3] - s[1], L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - s[0]) * dx + (y - s[1]) * dy) / L)); return [Math.hypot(x - s[0] - dx * t, y - s[1] - dy * t), t]; };
+  let best = -1, bd = 14, fwd = true;                                   // the piece under the car, going our way
+  segs.forEach((s, i) => { const [d] = near(px, py, s); if (d >= bd) return; const a = Math.abs(angDiff(car.bearing, s[4])); if (a > 50 && a < 130) return; bd = d; best = i; fwd = a <= 90; });
+  if (best < 0) { if (MYROAD.fc.features.length) { MYROAD.fc = { type: 'FeatureCollection', features: [] }; map.getSource('xa-myroad').setData(MYROAD.fc); } return; }
+  const walk = (i, forward, max) => {                                   // follow the road from piece i in one direction
+    const used = new Set([i]), pts = []; let s = segs[i], dirF = forward, len = 0;
+    let ex = dirF ? s[2] : s[0], ey = dirF ? s[3] : s[1], br = dirF ? s[4] : (s[4] + 180) % 360;
+    pts.push([ex, ey]);
+    while (len < max) {
+      let nb = -1, nTurn = 40, nF = true;
+      for (let j = 0; j < segs.length; j++) {
+        if (used.has(j)) continue; const t = segs[j];
+        const [d, tt] = near(ex, ey, t); if (d > 2.5) continue;
+        for (const f of [true, false]) {
+          const b2 = f ? t[4] : (t[4] + 180) % 360, turn = Math.abs(angDiff(br, b2)); if (turn >= nTurn) continue;
+          if ((f ? 1 - tt : tt) * Math.hypot(t[2] - t[0], t[3] - t[1]) < 1) continue;   // must lead on, not back
+          nb = j; nTurn = turn; nF = f;
+        }
+      }
+      if (nb < 0) break;
+      used.add(nb); const t = segs[nb]; const nx = nF ? t[2] : t[0], ny = nF ? t[3] : t[1];
+      len += Math.hypot(nx - ex, ny - ey); ex = nx; ey = ny; br = nF ? t[4] : (t[4] + 180) % 360; pts.push([ex, ey]);
+    }
+    return pts;
+  };
+  const ahead = walk(best, fwd, 600), back = walk(best, !fwd, 500);
+  let ll = back.reverse().concat(ahead).map(([x, y]) => [o[0] + x / kx, o[1] + y / ky]);
+  // the dashes are counted from where the line starts: keep the same start while it is still on our road, so they stay put
+  const k = MYROAD.start ? ll.findIndex(q => dist(q, MYROAD.start) < 1.5) : -1;
+  if (k >= 0) ll = ll.slice(k); else MYROAD.start = ll[0];
+  const key = ll.length + ',' + ll[ll.length - 1].map(v => v.toFixed(5));
+  MYROAD.at = car.pos.slice(); if (key === MYROAD.key) return; MYROAD.key = key;
+  MYROAD.fc = { type: 'FeatureCollection', features: ll.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: ll } }] : [] };
+  map.getSource('xa-myroad').setData(MYROAD.fc);
+}
+setInterval(() => { if (map.isStyleLoaded()) { loadRoads(car.pos); updateMyRoad(); } }, 600);
 function onFixError(e) {
   window.ld?.('gps', e.code === 1 ? 'bad' : 'wait', 'GPS', e.code === 1 ? 'location permission not given' : 'waiting for satellites…');
   $('gpsDot').classList.remove('ok');
@@ -2131,8 +2257,8 @@ function onFixError(e) {
 }
 if (window.XANavAndroid) {
   // the app feeds the head unit's own GPS chip straight in (works offline, no Google services needed)
-  window.nativeFix = (lat, lng, acc, spd, brg) => onFix({ coords: { latitude: lat, longitude: lng, accuracy: acc,
-    speed: spd < 0 ? null : spd, heading: brg < 0 ? null : brg } });
+  window.nativeFix = (lat, lng, acc, spd, brg, alt) => onFix({ coords: { latitude: lat, longitude: lng, accuracy: acc,
+    speed: spd < 0 ? null : spd, heading: brg < 0 ? null : brg, altitude: alt == null || alt < -9999 ? null : alt } });
   window.nativeGpsState = (state) => { if (state === 'off') onFixError({ code: 2 }); if (state === 'denied') onFixError({ code: 1 }); };
 } else if ('geolocation' in navigator) {
   navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });

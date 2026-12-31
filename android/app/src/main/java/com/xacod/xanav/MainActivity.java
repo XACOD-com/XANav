@@ -307,7 +307,8 @@ public class MainActivity extends Activity {
     private void pushFix(Location l) {
         if (LocationManager.GPS_PROVIDER.equals(l.getProvider())) lastGpsFix = System.currentTimeMillis();
         js("window.nativeFix&&nativeFix(" + l.getLatitude() + "," + l.getLongitude() + "," + (l.hasAccuracy() ? l.getAccuracy() : 50)
-                + "," + (l.hasSpeed() ? l.getSpeed() : -1) + "," + (l.hasBearing() ? l.getBearing() : -1) + ")");
+                + "," + (l.hasSpeed() ? l.getSpeed() : -1) + "," + (l.hasBearing() ? l.getBearing() : -1)
+                + "," + (l.hasAltitude() ? l.getAltitude() : -99999) + ")");
     }
 
     // ---------------------------------------------------------------- Now playing (BT Music, Spotify, ...)
