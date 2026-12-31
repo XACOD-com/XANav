@@ -1586,6 +1586,9 @@ setInterval(() => {
 }, 1500);
 // The map's own roads are always the roads on screen (also while navigating); our own drawn road shape is not used.
 // Small streets show when the car is on one, or when the route runs through one soon. Only what is in view is loaded.
+// lane-line layers: one dashed line along the middle of each road (no guessed lane counts): [id, road classes, gap (0 = one line)]
+const XA_FREE = [['xa-free-big', ['motorway', 'trunk', 'primary'], 0], ['xa-free-sec', ['secondary', 'tertiary'], 0],
+  ['xa-free-small', ['minor'], 0], ['xa-free-ramp', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], 0]];
 const OWN_ROAD = ['route-road-edge', 'route-road', 'xa-lane-l', 'xa-lane-r', 'xa-side-l', 'xa-side-r', 'xa-stubs', 'xa-stubs-edge'];
 function wantRoadMode() {
   if (nav.mode === 'nav' && nav.route && !nav.off) {
@@ -1603,8 +1606,8 @@ function applyRoadMode() {
     map.setLayoutProperty(l.id, 'visibility', 'visible');
     if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
-  for (const id of ['xa-free-mid', 'xa-free-l', 'xa-free-r', 'xa-free-ramp']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible');
-  if (map.getLayer('xa-free-small')) { map.setLayoutProperty('xa-free-small', 'visibility', 'visible'); map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0); }
+  for (const [id] of XA_FREE) for (const v of [id, id + '-br']) if (map.getLayer(v)) {
+    map.setLayoutProperty(v, 'visibility', 'visible'); if (id === 'xa-free-small') map.setPaintProperty(v, 'line-opacity', mode === 'all' ? 1 : 0); }
   for (const id of OWN_ROAD) if (map.getLayer(id) && map.getLayer(id).layout?.visibility !== 'none') map.setLayoutProperty(id, 'visibility', 'none');
   roadMode = mode;
 }
@@ -1688,8 +1691,6 @@ function smoothRoute(c, d, R = 14) {
 }
 // What kind of road each part of the route is, so it is drawn like the road you are really on. First from the street's name,
 // then (as the map around the car loads) from the map itself. w: width, o: road middle from the car, l / r: painted sides, d: dashes
-// real lane lines from OpenStreetMap (filled by updateLanes, drawn by the 'xa-osm' layers)
-const LANES = { fc: { type: 'FeatureCollection', features: [] }, at: null, busy: false, pauseUntil: 0 };
 const KINDS = {
   big:    { w: 17,   o: 0,    p: 1, l: -7.9, r: 7.9, dl: -2.8, dr: 2.8 },      // highway: three lanes, car in the middle one
   main:   { w: 11.6, o: -2.8, p: 1, l: -8.1, r: 2.6, dl: -2.8 },              // main street: two lanes, car in the right one
@@ -1804,17 +1805,23 @@ function addOverlays() {
     const wide = add => ({ 'line-width': realWidthOf(['+', ['get', 'w'], add]), 'line-offset': realOffsetOf(['get', 'o']) });
     map.addLayer({ id: 'route-road-edge', type: 'line', source: 'route-all', layout: cap, paint: { 'line-color': T.edge, ...wide(1.6) } }, before);
     // no route: instead of street names on the road, only its minimal lane paint (a dashed middle line; highways get two)
-    if (map.style.sources[VECTOR_SRC]) for (const [id, cls, off] of [['xa-free-mid', ['primary', 'secondary', 'tertiary'], 0], ['xa-free-small', ['minor', 'service'], 0], ['xa-free-l', ['motorway', 'trunk'], -3], ['xa-free-r', ['motorway', 'trunk'], 3], ['xa-free-ramp', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], 0]])
-      // every road gets moving lane dashes (ramps too): even on a long straight road you see and feel that you drive
-      map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: ['all', ['match', ['get', 'class'], cls, true, false], id === 'xa-free-ramp' ? ['==', ['get', 'ramp'], 1] : ['!=', ['get', 'ramp'], 1]],
-        layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(off), 'line-dasharray': [16, 26] } }, before);
-    // real lanes from OpenStreetMap: each main road at its real width, one line per lane boundary (covers the class-based dashes above)
-    map.addSource('xa-osm', { type: 'geojson', data: LANES.fc });
-    map.addLayer({ id: 'xa-osm-road', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'road'], layout: cap, paint: { 'line-color': T.road, 'line-width': realWidthOf(['get', 'w']) } }, before);
-    map.addLayer({ id: 'xa-osm-lane', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'lane'], layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(['get', 'o']), 'line-dasharray': [16, 26] } }, before);
-    map.addLayer({ id: 'xa-osm-mid', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'mid'], layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': T.lane, 'line-width': realWidth(0.3), 'line-offset': realOffsetOf(['get', 'o']) } }, before);
+    // bridges: the dashes of a road under a bridge go below the bridge (not painted over it); a bridge gets its own dashes on top
+    const firstBridge = (map.getStyle().layers.find(l => /^bridge_/.test(l.id)) || {}).id || before;
+    // bridges look raised: a soft shadow on the ground under the bridge, and a rail along both edges of the deck
+    const bridgeW = ['match', ['get', 'class'], 'motorway', 22, ['trunk', 'primary'], 16, ['secondary', 'tertiary'], 12, ['minor'], 8, 5];
+    if (map.style.sources[VECTOR_SRC]) {
+      const br = ['all', ['==', ['get', 'brunnel'], 'bridge'], ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'], true, false]];
+      map.addLayer({ id: 'xa-bridge-shadow', type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 14, filter: br, layout: { 'line-cap': 'butt', 'line-join': 'round' },
+        paint: { 'line-color': '#000', 'line-opacity': night ? 0.55 : 0.28, 'line-width': realWidthOf(['+', bridgeW, 6]), 'line-blur': realWidth(5),
+          'line-translate': [0, 14], 'line-translate-anchor': 'viewport' } }, firstBridge);
+      map.addLayer({ id: 'xa-bridge-rail', type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: br, layout: { 'line-cap': 'butt', 'line-join': 'round' },
+        paint: { 'line-color': T.side, 'line-width': realWidth(0.6), 'line-gap-width': realWidthOf(bridgeW) } }, before);
+    }
+    if (map.style.sources[VECTOR_SRC]) for (const onBridge of [false, true]) for (const [id, cls, gap] of XA_FREE)
+      map.addLayer({ id: onBridge ? id + '-br' : id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15,
+        filter: ['all', ['match', ['get', 'class'], cls, true, false], id === 'xa-free-ramp' ? ['==', ['get', 'ramp'], 1] : ['!=', ['get', 'ramp'], 1], onBridge ? ['==', ['get', 'brunnel'], 'bridge'] : ['!=', ['get', 'brunnel'], 'bridge']],
+        layout: { 'line-cap': 'butt', 'line-join': 'round' },
+        paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), ...(gap ? { 'line-gap-width': realWidth(gap - 0.2) } : {}), 'line-dasharray': [16, 26] } }, onBridge ? before : firstBridge);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(14.5) } }, before);
@@ -2384,36 +2391,6 @@ async function overpass(q, ms) {
   }
   throw new Error('overpass');
 }
-// ================= Real lane counts: OpenStreetMap lanes / lanes:forward / lanes:backward / oneway for the main roads around =================
-const LANE_DEFAULT = { motorway: [3, 6], trunk: [2, 4], primary: [2, 4], secondary: [2, 2], tertiary: [1, 2], link: [1, 2] };   // [one-way, two-way] when untagged
-function laneFeatures(ways) {
-  const feats = [];
-  for (const w of ways) {
-    const t = w.tags || {}, g = (w.geometry || []).map(p => [p.lon, p.lat]); if (g.length < 2) continue;
-    const hw = t.highway || '', base = /_link$/.test(hw) ? 'link' : hw, def = LANE_DEFAULT[base]; if (!def) continue;
-    const one = t.oneway === 'yes' || t.oneway === '1' || t.oneway === 'true' || t.oneway === '-1' || t.junction === 'roundabout' || t.junction === 'circular' || (hw === 'motorway' && t.oneway !== 'no');
-    let n = parseInt(t.lanes); if (!(n > 0 && n < 12)) n = one ? def[0] : def[1];
-    let b = one ? 0 : parseInt(t['lanes:backward']), f = one ? n : parseInt(t['lanes:forward']);
-    if (!one) { if (!(b >= 0) && f >= 0) b = n - f; if (!(b >= 0)) b = Math.floor(n / 2); if (b > n) b = Math.floor(n / 2); }
-    const lw = /^(motorway|trunk)/.test(hw) ? 3.5 : 3.2, geometry = { type: 'LineString', coordinates: g };
-    feats.push({ type: 'Feature', properties: { k: 'road', w: n * lw + 1.2 }, geometry });
-    for (let i = 1; i < n; i++) feats.push({ type: 'Feature', properties: { k: !one && i === b ? 'mid' : 'lane', o: -n * lw / 2 + i * lw }, geometry });
-  }
-  feats.sort((a, c) => (a.properties.k === 'road' ? 0 : 1) - (c.properties.k === 'road' ? 0 : 1));
-  return { type: 'FeatureCollection', features: feats };
-}
-async function updateLanes() {
-  if (!NATIVE || LANES.busy || Date.now() < LANES.pauseUntil || (LANES.at && dist(LANES.at, car.pos) < 600)) return;
-  LANES.busy = true; const p = car.pos.slice(), dy = 1300 / 110540, dx = 1300 / (111320 * Math.cos(rad(p[1])));
-  try {
-    const q = `[out:json][timeout:20];way(${p[1] - dy},${p[0] - dx},${p[1] + dy},${p[0] + dx})[highway~"^(motorway|trunk|primary|secondary|tertiary)(_link)?$"];out tags geom;`;
-    LANES.fc = laneFeatures((await overpass(q, 25000)).elements); LANES.at = p;
-    map.getSource('xa-osm')?.setData(LANES.fc);
-  } catch (e) { LANES.pauseUntil = Date.now() + 120000; }   // offline / server busy: the class-based lane dashes stay, try again in 2 min
-  LANES.busy = false;
-}
-setInterval(() => { if (map.isStyleLoaded()) updateLanes(); }, 4000);
-window.__xaLanes = LANES;
 async function updateLimit() {
   if (limit.busy || (limit.lastPos && dist(limit.lastPos, car.pos) < 60)) return;
   limit.busy = true; limit.lastPos = car.pos.slice();
