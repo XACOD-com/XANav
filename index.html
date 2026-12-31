@@ -335,6 +335,7 @@
   #dock { max-width: calc(100vw - 4vh); overflow-x: auto; overflow-y: hidden; box-sizing: border-box; }
   #turn { max-width: calc(100vw - 13vh); box-sizing: border-box; }
   .narrow #speedCard, .narrow #limit { bottom: 14vh; }
+  html.mlow #music { top: 20.8vh !important; }        /* small screen while navigating: the player goes under the turn card */
   /* "Navigate" search pill top-left when there is no route */
   #hint { top: 2vh; left: 2vh; transform: none; border-radius: 3vh; padding: 1.8vh 3vh; font-size: 2.6vh; font-weight: 600; }
   /* right column: smaller glass buttons */
@@ -360,7 +361,7 @@
   .mBtn.main svg { width: 3.6vh; height: 3.6vh; }
   /* music card: as tall as the Home · Office · + buttons and level with them; big cover, title, then the controls */
   #music:not([style*="none"]) { display: grid !important; }
-  #music { top: 20.8vh; right: 12vh; width: 58vh; max-width: calc(100vw - 14vh); height: 26.8vh; box-sizing: border-box; padding: 1.8vh;
+  #music { top: 2vh; right: 12vh; width: 58vh; max-width: calc(100vw - 14vh); height: 26.8vh; box-sizing: border-box; padding: 1.8vh;
     grid-template-columns: 23.2vh minmax(0, 1fr); grid-template-rows: 1fr auto; grid-column-gap: 2.2vh; grid-row-gap: 1vh; align-items: stretch; }
   .nogap #music > * + * { margin: 0; }
   #mArt { grid-row: 1 / 3; grid-column: 1; width: 23.2vh; height: 23.2vh; border-radius: 1.8vh; font-size: 9vh; }
@@ -1687,6 +1688,8 @@ function smoothRoute(c, d, R = 14) {
 }
 // What kind of road each part of the route is, so it is drawn like the road you are really on. First from the street's name,
 // then (as the map around the car loads) from the map itself. w: width, o: road middle from the car, l / r: painted sides, d: dashes
+// real lane lines from OpenStreetMap (filled by updateLanes, drawn by the 'xa-osm' layers)
+const LANES = { fc: { type: 'FeatureCollection', features: [] }, at: null, busy: false, pauseUntil: 0 };
 const KINDS = {
   big:    { w: 17,   o: 0,    p: 1, l: -7.9, r: 7.9, dl: -2.8, dr: 2.8 },      // highway: three lanes, car in the middle one
   main:   { w: 11.6, o: -2.8, p: 1, l: -8.1, r: 2.6, dl: -2.8 },              // main street: two lanes, car in the right one
@@ -1805,6 +1808,13 @@ function addOverlays() {
       // every road gets moving lane dashes (ramps too): even on a long straight road you see and feel that you drive
       map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15, filter: ['all', ['match', ['get', 'class'], cls, true, false], id === 'xa-free-ramp' ? ['==', ['get', 'ramp'], 1] : ['!=', ['get', 'ramp'], 1]],
         layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(off), 'line-dasharray': [16, 26] } }, before);
+    // real lanes from OpenStreetMap: each main road at its real width, one line per lane boundary (covers the class-based dashes above)
+    map.addSource('xa-osm', { type: 'geojson', data: LANES.fc });
+    map.addLayer({ id: 'xa-osm-road', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'road'], layout: cap, paint: { 'line-color': T.road, 'line-width': realWidthOf(['get', 'w']) } }, before);
+    map.addLayer({ id: 'xa-osm-lane', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'lane'], layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': T.lane, 'line-width': realWidth(0.2), 'line-offset': realOffsetOf(['get', 'o']), 'line-dasharray': [16, 26] } }, before);
+    map.addLayer({ id: 'xa-osm-mid', type: 'line', source: 'xa-osm', minzoom: 15, filter: ['==', ['get', 'k'], 'mid'], layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': T.lane, 'line-width': realWidth(0.3), 'line-offset': realOffsetOf(['get', 'o']) } }, before);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(14.5) } }, before);
@@ -2106,7 +2116,7 @@ function snapRoad(p, heading, maxOff = 18) {
   return best;
 }
 
-window.__xaTest = { roads, snapRoad, loadRoads, car, gps };   // for tests
+window.__xaTest = { roads, snapRoad, loadRoads, car, gps, map };   // for tests
 function onFixError(e) {
   window.ld?.('gps', e.code === 1 ? 'bad' : 'wait', 'GPS', e.code === 1 ? 'location permission not given' : 'waiting for satellites…');
   $('gpsDot').classList.remove('ok');
@@ -2167,7 +2177,16 @@ function voiceAction(st) {
     default: return [V_TURN[mod] || 'straight'];
   }
 }
-function say(ids) { if (!VOICE.on || !ids || !ids.length) return; try { window.XANavAndroid?.say?.(ids.join(',')); } catch (e) {} }
+function say(ids) { if (!VOICE.on || !ids || !ids.length) return; VOICE.lastAt = Date.now(); try { window.XANavAndroid?.say?.(ids.join(',')); } catch (e) {} }
+// long quiet drive: every 30 min of driving at most, if nothing was said for 10 min, one rest line (they take turns, never the same twice in a row)
+const REST = { drove: 0, stopped: 0, last: 0, t: 0, lines: ['awake1', 'awake2', 'rest'] };
+function restTick(kmh) {
+  const now = Date.now(), dt = REST.t ? Math.min(5, (now - REST.t) / 1000) : 0; REST.t = now;
+  if (kmh > 20) { REST.drove += dt; REST.stopped = 0; } else if ((REST.stopped += dt) > 300) REST.drove = 0;   // 5 min stopped = rested
+  if (REST.drove < 30 * 60 || now - (VOICE.lastAt || 0) < 10 * 60e3) return;
+  let i = 0; try { i = (+localStorage.getItem('xa.restLine') || 0) % REST.lines.length; localStorage.setItem('xa.restLine', i + 1); } catch (e) {}
+  REST.drove = 0; say([REST.lines[i]]);
+}
 function voiceTick(ni, toTurn) {
   const r = nav.route;
   if (r !== VOICE.route || ni !== VOICE.ni) { VOICE.route = r; VOICE.ni = ni; VOICE.said = new Set(); }
@@ -2246,7 +2265,7 @@ const gPt = (deg, r) => [100 + r * Math.cos(rad(deg)), 100 + r * Math.sin(rad(de
 })();
 let shownSpeed = -1;
 function setSpeed(kmh) {
-  voiceSpeed(kmh);
+  voiceSpeed(kmh); restTick(kmh);
   const v = Math.round(kmh); if (v === shownSpeed) return; shownSpeed = v;
   $('speedVal').textContent = v;
   $('gFill').style.strokeDashoffset = G.len * (1 - Math.min(v, G.max) / G.max);
@@ -2355,6 +2374,46 @@ function classLimit() {
   }
   return best;
 }
+// OpenStreetMap questions: the main Overpass server, else a mirror; the one that answered last is asked first next time
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+async function overpass(q, ms) {
+  for (let i = 0; i < OVERPASS.length; i++) {
+    const u = OVERPASS[0];
+    try { const r = await fetch(u + '?data=' + encodeURIComponent(q), { signal: AbortSignal.timeout(ms) }); if (r.ok) return await r.json(); } catch (e) {}
+    OVERPASS.push(OVERPASS.shift());
+  }
+  throw new Error('overpass');
+}
+// ================= Real lane counts: OpenStreetMap lanes / lanes:forward / lanes:backward / oneway for the main roads around =================
+const LANE_DEFAULT = { motorway: [3, 6], trunk: [2, 4], primary: [2, 4], secondary: [2, 2], tertiary: [1, 2], link: [1, 2] };   // [one-way, two-way] when untagged
+function laneFeatures(ways) {
+  const feats = [];
+  for (const w of ways) {
+    const t = w.tags || {}, g = (w.geometry || []).map(p => [p.lon, p.lat]); if (g.length < 2) continue;
+    const hw = t.highway || '', base = /_link$/.test(hw) ? 'link' : hw, def = LANE_DEFAULT[base]; if (!def) continue;
+    const one = t.oneway === 'yes' || t.oneway === '1' || t.oneway === 'true' || t.oneway === '-1' || t.junction === 'roundabout' || t.junction === 'circular' || (hw === 'motorway' && t.oneway !== 'no');
+    let n = parseInt(t.lanes); if (!(n > 0 && n < 12)) n = one ? def[0] : def[1];
+    let b = one ? 0 : parseInt(t['lanes:backward']), f = one ? n : parseInt(t['lanes:forward']);
+    if (!one) { if (!(b >= 0) && f >= 0) b = n - f; if (!(b >= 0)) b = Math.floor(n / 2); if (b > n) b = Math.floor(n / 2); }
+    const lw = /^(motorway|trunk)/.test(hw) ? 3.5 : 3.2, geometry = { type: 'LineString', coordinates: g };
+    feats.push({ type: 'Feature', properties: { k: 'road', w: n * lw + 1.2 }, geometry });
+    for (let i = 1; i < n; i++) feats.push({ type: 'Feature', properties: { k: !one && i === b ? 'mid' : 'lane', o: -n * lw / 2 + i * lw }, geometry });
+  }
+  feats.sort((a, c) => (a.properties.k === 'road' ? 0 : 1) - (c.properties.k === 'road' ? 0 : 1));
+  return { type: 'FeatureCollection', features: feats };
+}
+async function updateLanes() {
+  if (!NATIVE || LANES.busy || Date.now() < LANES.pauseUntil || (LANES.at && dist(LANES.at, car.pos) < 600)) return;
+  LANES.busy = true; const p = car.pos.slice(), dy = 1300 / 110540, dx = 1300 / (111320 * Math.cos(rad(p[1])));
+  try {
+    const q = `[out:json][timeout:20];way(${p[1] - dy},${p[0] - dx},${p[1] + dy},${p[0] + dx})[highway~"^(motorway|trunk|primary|secondary|tertiary)(_link)?$"];out tags geom;`;
+    LANES.fc = laneFeatures((await overpass(q, 25000)).elements); LANES.at = p;
+    map.getSource('xa-osm')?.setData(LANES.fc);
+  } catch (e) { LANES.pauseUntil = Date.now() + 120000; }   // offline / server busy: the class-based lane dashes stay, try again in 2 min
+  LANES.busy = false;
+}
+setInterval(() => { if (map.isStyleLoaded()) updateLanes(); }, 4000);
+window.__xaLanes = LANES;
 async function updateLimit() {
   if (limit.busy || (limit.lastPos && dist(limit.lastPos, car.pos) < 60)) return;
   limit.busy = true; limit.lastPos = car.pos.slice();
@@ -2362,9 +2421,7 @@ async function updateLimit() {
   if (Date.now() > limit.osmPauseUntil) {
     try {
       const q = `[out:json][timeout:8];way(around:20,${car.pos[1]},${car.pos[0]})[highway][maxspeed];out tags 3;`;
-      const r = await fetch('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q), { signal: AbortSignal.timeout(9000) });
-      if (!r.ok) throw 0;
-      const n = (await r.json()).elements.map(e => parseInt(e.tags.maxspeed)).filter(x => x > 0);
+      const n = (await overpass(q, 9000)).elements.map(e => parseInt(e.tags.maxspeed)).filter(x => x > 0);
       if (n.length) v = n[0];
     } catch { limit.osmPauseUntil = Date.now() + 60000; }    // server busy: try again in a minute
   }
@@ -2695,6 +2752,9 @@ function fitLayout() {
   const d = $('dock').getBoundingClientRect(); let right = 0;
   for (const id of ['speedCard', 'limit']) { const e = $(id); if (e && e.offsetParent !== null) right = Math.max(right, e.getBoundingClientRect().right); }
   document.documentElement.classList.toggle('narrow', d.width > 0 && d.left < right + 8);
+  const t = $('turn'), m = $('music');                  // the player sits top right; if the turn card would cover it, it moves down
+  const vh = innerHeight / 100, mLeft = innerWidth - 12 * vh - Math.min(58 * vh, innerWidth - 14 * vh);
+  document.documentElement.classList.toggle('mlow', !!(t && m && t.offsetParent !== null && t.getBoundingClientRect().right > mLeft - 8));
 }
 window.addEventListener('resize', fitLayout); setInterval(fitLayout, 1000);
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 5); }, 1000);
