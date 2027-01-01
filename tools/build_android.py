@@ -53,6 +53,7 @@ def copy_assets(html):
                     '--target=chrome61', '--minify', '--legal-comments=none', '--log-level=warning',
                     '--outfile=' + os.path.join(OUT, 'vendor', 'maplibre-gl.js')], check=True)
     shutil.copytree(os.path.join(ROOT, 'models'), os.path.join(OUT, 'models'))
+    shutil.copytree(os.path.join(ROOT, 'data'), os.path.join(OUT, 'data'))   # speed cameras and bumps (tools/make_hazards.py)
     os.makedirs(os.path.join(OUT, 'brand'))
     for f in ['splash-logo.png', 'powered-xacod.png']:
         shutil.copy(os.path.join(ROOT, 'brand', f), os.path.join(OUT, 'brand'))

@@ -335,13 +335,26 @@
   #dock { max-width: calc(100vw - 4vh); overflow-x: auto; overflow-y: hidden; box-sizing: border-box; }
   #turn { max-width: calc(100vw - 13vh); box-sizing: border-box; }
   .narrow #speedCard, .narrow #limit { bottom: 14vh; }
-  #slope { position: absolute; left: 2vh; bottom: 16.5vh; display: flex; align-items: center; gap: 1.2vh; padding: 1vh 1.6vh; border-radius: 2vh;
-    background: var(--card); box-shadow: var(--shadow); color: #f59e0b; }
-  #slope svg { width: 4.4vh; height: 4.4vh; }
-  #slope.down { color: #38bdf8; } #slope.down svg { transform: scaleX(-1); }
-  #slope div { display: flex; flex-direction: column; line-height: 1.1; color: var(--text, inherit); }
-  #slope b { font-size: 3vh; font-weight: 800; } #slope span { font-size: 1.7vh; opacity: .7; }
-  .narrow #slope { bottom: 28.5vh; }
+  /* road ahead: speed camera, speed bump, uphill / downhill — one card above the speed and the limit */
+  #ahead { position: absolute; left: 2vh; bottom: 16.5vh; width: 29vh; box-sizing: border-box; padding: .6vh; border-radius: 2.4vh;
+    background: var(--card); box-shadow: var(--shadow); display: flex; flex-direction: column; }
+  #ahead > .arow + .arow { margin-top: .6vh; }   /* no flex gap on WebView 61 */
+  .narrow #ahead { bottom: 28.5vh; }
+  .arow { position: relative; display: flex; align-items: center; padding: 1.1vh 1.8vh 1.1vh 1.2vh; border-radius: 1.8vh; overflow: hidden; color: var(--text, #111); }
+  .arow .ic { margin-right: 2.2vh; flex: none; width: 5.2vh; height: 5.2vh; border-radius: 1.4vh; display: flex; align-items: center; justify-content: center; color: #fff; }
+  .arow .ic svg { width: 3.4vh; height: 3.4vh; }
+  .arow .tx { margin-right: 1.4vh; flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
+  .arow .tx b { font-size: 2.2vh; font-weight: 700; white-space: nowrap; } .arow .tx span { font-size: 1.7vh; opacity: .65; white-space: nowrap; }
+  .arow .big { font-size: 3.4vh; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .arow .bar { position: absolute; left: 0; bottom: 0; height: .5vh; border-radius: .25vh; transition: width .9s linear; }
+  #aCam { background: rgba(239,68,68,.12); } #aCam .ic, #aCam .bar { background: #ef4444; }
+  #aCam .lim { flex: none; width: 4.8vh; height: 4.8vh; border-radius: 50%; border: .55vh solid #ef4444; background: #fff; color: #111;
+    display: flex; align-items: center; justify-content: center; font-size: 2vh; font-weight: 800; box-sizing: border-box; }
+  #aCam.over { background: #ef4444; color: #fff; animation: aover 1s ease-in-out infinite alternate; } #aCam.over .ic { background: rgba(255,255,255,.25); }
+  @keyframes aover { to { background: #b91c1c; } }
+  #aBump { background: rgba(234,179,8,.14); } #aBump .ic, #aBump .bar { background: #eab308; }
+  #aSlope { background: rgba(245,158,11,.12); } #aSlope .ic { background: #f59e0b; }
+  #aSlope.down { background: rgba(14,165,233,.12); } #aSlope.down .ic { background: #0ea5e9; } #aSlope.down .ic svg { transform: scaleX(-1); }
   html.mlow #music { top: 20.8vh !important; }        /* small screen while navigating: the player goes under the turn card */
   /* "Navigate" search pill top-left when there is no route */
   #hint { top: 2vh; left: 2vh; transform: none; border-radius: 3vh; padding: 1.8vh 3vh; font-size: 2.6vh; font-weight: 600; }
@@ -425,7 +438,14 @@
       <div id="speedVal">0</div><div id="speedUnit">km/h</div>
       <div id="gpsLine"><span id="gpsDot"></span><span id="gpsText">…</span></div>
     </div>
-    <div id="slope" style="display:none"><svg viewBox="0 0 24 24"><path d="M2 20 L22 6 L22 20 Z" fill="currentColor"/></svg><div><b id="slopeVal">0%</b><span id="slopeTxt">Uphill</span></div></div>
+    <div id="ahead" style="display:none">
+      <div class="arow" id="aCam" style="display:none"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z" fill="currentColor"/><circle cx="12" cy="13" r="3.6" fill="#ef4444"/></svg></div>
+        <div class="tx"><b>Camera</b><span id="aCamD">0 m</span></div><div class="lim" id="aCamV"></div><div class="bar" id="aCamB"></div></div>
+      <div class="arow" id="aBump" style="display:none"><div class="ic"><svg viewBox="0 0 24 24"><path d="M2 19 Q12 4 22 19 Z" fill="currentColor"/></svg></div>
+        <div class="tx"><b>Speed bump</b><span id="aBumpD">0 m</span></div><div class="bar" id="aBumpB"></div></div>
+      <div class="arow" id="aSlope" style="display:none"><div class="ic"><svg viewBox="0 0 24 24"><path d="M2 20 L22 6 L22 20 Z" fill="currentColor"/></svg></div>
+        <div class="tx"><b id="aSlopeT">Uphill</b><span id="aSlopeS"></span></div><div class="big" id="aSlopeV">0%</div></div>
+    </div>
     <div id="signals">
       <svg id="sigL" viewBox="0 0 48 48"><path d="M4 24 22 8v10h22v12H22v10z"/></svg>
       <svg id="sigR" viewBox="0 0 48 48"><path d="M44 24 26 8v10H4v12h22v10z"/></svg>
@@ -1594,6 +1614,7 @@ setInterval(() => {
 }, 1500);
 // The map's own roads are always the roads on screen (also while navigating); our own drawn road shape is not used.
 // Small streets show when the car is on one, or when the route runs through one soon. Only what is in view is loaded.
+const XA_FREE = [['xa-free-main', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary']], ['xa-free-small', ['minor', 'service']]];
 const OWN_ROAD = ['route-road-edge', 'route-road', 'xa-lane-l', 'xa-lane-r', 'xa-side-l', 'xa-side-r', 'xa-stubs', 'xa-stubs-edge'];
 function wantRoadMode() {
   if (nav.mode === 'nav' && nav.route && !nav.off) {
@@ -1611,6 +1632,7 @@ function applyRoadMode() {
     map.setLayoutProperty(l.id, 'visibility', 'visible');
     if (!MAIN_ROAD.test(l.id)) map.setPaintProperty(l.id, 'line-opacity', mode === 'all' ? 1 : 0);      // small streets fade in / out softly
   }
+  if (map.getLayer('xa-free-small')) map.setPaintProperty('xa-free-small', 'line-opacity', mode === 'all' ? 1 : 0);   // with the small streets
   for (const id of OWN_ROAD) if (map.getLayer(id) && map.getLayer(id).layout?.visibility !== 'none') map.setLayoutProperty(id, 'visibility', 'none');
   roadMode = mode;
 }
@@ -1703,7 +1725,7 @@ const KINDS = {
   main:   { w: 11.6, o: -2.8, p: 1, l: -8.1, r: 2.6, dl: -2.8 },              // main street: two lanes, car in the right one
   ramp:   { w: 7.4,  o: 0,    p: 1, l: -3.2, r: 3.2 },                        // exit / ramp: one lane
   street: { w: 8.4,  o: -1.9, dl: -1.9 },                                     // small street: one dashed middle line
-  alley:  { w: 5.4,  o: 0 },                                                  // alley, parking lane: narrow
+  alley:  { w: 5.4,  o: 0 },                                                // alley, parking lane: narrow
 };
 const kindOfName = n => /^(بزرگراه|اتوبان|آزادراه)|expressway|freeway/i.test(n) ? 'big' : /^(کوچه|بن.?بست)|alley/i.test(n) ? 'alley' : /^(خیابان|بلوار|میدان)|street|boulevard|square/i.test(n) ? 'main' : null;
 const kindOfClass = (c, ramp) => ramp ? 'ramp' : /^(motorway|trunk)$/.test(c) ? 'big' : /^(primary|secondary|tertiary)$/.test(c) ? 'main' : c === 'service' ? 'alley' : 'street';
@@ -1829,10 +1851,11 @@ function addOverlays() {
     map.addLayer({ id: 'xa-bridge3d', type: 'fill-extrusion', source: 'xa-bridge3d', minzoom: 14,
       paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': BR3D.under ? 0.4 : 1 } }, before);
     BR3D.dark = night;
-    // one dashed line only: along the middle of the road you are on, ahead of the car (built by updateMyRoad)
+    // the road you are on, ahead of the car (built by updateMyRoad; the slope and camera warnings follow it too)
     map.addSource('xa-myroad', { type: 'geojson', data: MYROAD.fc });
-    map.addLayer({ id: 'xa-myroad', type: 'line', source: 'xa-myroad', minzoom: 14, layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': T.lane, 'line-width': realWidth(0.25), 'line-dasharray': [16, 26] } }, before);
+    // no route: the same solid blue line along the road you are on, to the end of the view (none while navigating: the route line is it)
+    map.addLayer({ id: 'xa-myline', type: 'line', source: 'xa-myroad', minzoom: 13, layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': T.route, 'line-opacity': 0.95, 'line-width': realWidth(2.7) } }, before);
     // the other ways at the next turns: short stubs of each crossing road, so you see where you turn (and where not)
     map.addSource('xa-stubs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'xa-stubs-edge', type: 'line', source: 'xa-stubs', layout: cap, paint: { 'line-color': T.edge, 'line-width': realWidth(14.5) } }, before);
@@ -1859,6 +1882,15 @@ function addOverlays() {
     const fade = c => ['interpolate', ['linear'], ['line-progress'], 0, rgba(c, 0), at(0), rgba(c, 0.95), 1, rgba(c, 0.95)];   // no fading: solid to its end
     map.addLayer({ id: 'route-main', type: 'line', source: 'route-left', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.route, 'line-opacity': 0.95, 'line-width': realWidth(2.7) } }, before);   // plain solid blue: this map engine does not draw line gradients
     map.addSource('xa-head', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    // speed bumps and cameras on your way, in 3D (built by haz3d)
+    map.addSource('xa-haz', { type: 'geojson', data: HAZ.fc }); HAZ.key = '';
+    map.addLayer({ id: 'xa-haz3d', type: 'fill-extrusion', source: 'xa-haz', minzoom: 14,
+      paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': 1 } }, before);
+    // one dashed line along the middle of every road, over the blue line too: the dashes stream past, so you always see you are moving
+    if (map.style.sources[VECTOR_SRC]) for (const [id, cls] of XA_FREE)
+      map.addLayer({ id, type: 'line', source: VECTOR_SRC, 'source-layer': 'transportation', minzoom: 15,
+        filter: ['all', ['match', ['get', 'class'], cls, true, false], ['!=', ['get', 'brunnel'], 'bridge'], ['!=', ['get', 'brunnel'], 'tunnel']],
+        layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': T.lane, 'line-width': realWidth(0.25), 'line-dasharray': [16, 26] } }, before);
 
   } else {
   map.addLayer({ id: 'route-done', type: 'line', source: 'route-all', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -1899,7 +1931,7 @@ if (window.XANavAndroid) {
     catch (e) { throw new Error((why || 'app connection failed') + ' · WebView: ' + (e?.message || e)); }
   };
 }
-// two free routing servers (same OSRM format); the second is used when the first fails or is too slow
+// three free routing servers (same OSRM format), all asked at once by fetchRoute
 // h: the way the car is driving now (new route after leaving the planned one): start the new route in that direction
 const osrmUrl = base => (a, b, h) => `${base}${a.join(',')};${b.join(',')}?overview=full&geometries=geojson&steps=true${h != null ? `&bearings=${Math.round(h) % 360},60;` : ''}`;
 // Valhalla answers in the same OSRM shape (format=osrm), from different servers: a third way through when the first two are blocked
@@ -1908,15 +1940,21 @@ const valhallaUrl = (a, b, h) => 'https://valhalla1.openstreetmap.de/route?json=
 const ROUTERS = [['OSRM', osrmUrl('https://router.project-osrm.org/route/v1/driving/')], ['OSM.de', osrmUrl('https://routing.openstreetmap.de/routed-car/route/v1/driving/')], ['Valhalla', valhallaUrl]];
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
 async function fetchRoute(from, to, heading = null) {
+  // all servers at once, the first good answer wins (one slow or busy server no longer makes you wait); one more round before giving up
   const tried = [];
-  for (const [name, base] of ROUTERS) {
+  const one = async ([name, base]) => {
     try {
-      const res = await withTimeout(fetch(base(from, to, heading)), 15000, name);
+      const res = await withTimeout(fetch(base(from, to, heading)), 20000, name);
       if (!res.ok) { let t = ''; try { t = (await res.text()).slice(0, 120); } catch (e) {} throw new Error(`${name} answered ${res.status}${t ? ' (' + t.replace(/^XANav: /, '') + ')' : ''}`); }
       const j = await withTimeout(res.json(), 10000, name);
       if (!j.routes?.length) throw new Error(`${name}: ${j.code || 'no route'}${j.message ? ' – ' + j.message : ''}`);
       return buildRoute(j.routes[0]);
-    } catch (e) { tried.push(e?.message || String(e)); }
+    } catch (e) { tried.push(e?.message || String(e)); throw e; }
+  };
+  const first = ps => new Promise((ok, no) => { let left = ps.length; ps.forEach(p => p.then(ok, () => { if (--left === 0) no(); })); });
+  for (let round = 0; round < 2; round++) {
+    try { return await first(ROUTERS.map(one)); } catch (e) {}
+    if (round === 0) await new Promise(r => setTimeout(r, 2000));
   }
   throw new Error(tried.join(' · '));
 }
@@ -1931,13 +1969,16 @@ function buildRoute(r) {
 async function startRoute(to, { sim = false, from = null, name = null, quiet = false } = {}) {
   const start = from ?? (gps.pos ?? car.pos);
   $('hint').textContent = quiet ? 'New route…' : 'Finding the route…'; $('hint').style.display = 'block';
-  try { nav.route = await fetchRoute(start, to, quiet && gps.moving > 2 && gps.heading != null ? gps.heading : null); }
+  const gen = nav.gen || 0; let got;
+  try { got = await fetchRoute(start, to, quiet && gps.moving > 2 && gps.heading != null ? gps.heading : null); }
   catch (e) {
     const why = e?.message || String(e);
     $('hint').textContent = 'Route failed: ' + why; window.__xErr.push('route: ' + why);
     try { window.XANavAndroid?.logLine?.('route failed: ' + why + ' from ' + start + ' to ' + to); } catch (x) {}
     return;
   }
+  if (gen !== (nav.gen || 0)) return;                                    // ended (End pressed) while the route was on its way
+  nav.route = got;
   if (name !== null || !nav.dest || dist(nav.dest, to) > 30) nav.destName = name || '';
   if (!nav.destName) reverseName(to);
   nav.dest = to; nav.traveled = 0; nav.sim = sim; nav.mode = 'nav'; nav.arrivedAt = 0; nav.off = false; if (!quiet) nav.against = 0; say([quiet ? 'newroute' : 'go']); if (NATIVE) map.N.offRoute?.(false); applyRoadMode(); stubsFor = -1; turnFor = '-';
@@ -1989,6 +2030,7 @@ async function prefetchRoute(route) {
     setTimeout(() => { if (nav.mode === 'nav') $('hint').style.display = 'none'; }, 3500); }
 }
 function endRoute() {
+  nav.gen = (nav.gen || 0) + 1;                                          // a route still being asked for is dropped when it arrives
   gps.snapped = null; gps.along = null;
   nav.mode = 'free'; nav.route = null; nav.sim = false; destMarker?.remove(); destMarker = null; applyRoadMode(); turnFor = ''; map.getSource('xa-turn')?.setData({ type: 'FeatureCollection', features: [] }); stubsFor = -1; map.getSource('xa-stubs')?.setData({ type: 'FeatureCollection', features: [] }); if (NATIVE) map.N.routeLine?.('');
   if (NATIVE) map.getSource('xa-dest')?.setData({ type: 'FeatureCollection', features: [] });
@@ -2030,11 +2072,8 @@ function slopeFix(pos, alt, acc) {
   SLOPE.last = pos; SLOPE.alt = SLOPE.alt == null ? alt : SLOPE.alt + (alt - SLOPE.alt) * 0.35;   // calm the GPS height down
   SLOPE.hist.push([SLOPE.d, SLOPE.alt]); while (SLOPE.hist.length > 2 && SLOPE.d - SLOPE.hist[1][0] > 150) SLOPE.hist.shift();
   const h0 = SLOPE.hist[0], run = SLOPE.d - h0[0]; let g = run > 80 ? (SLOPE.alt - h0[1]) / run : 0;
-  const moving = Math.max(gps.speed || 0, gps.moving || 0) > 4;           // above ~15 km/h
-  const want = !moving ? 0 : Math.abs(g) >= 0.04 ? Math.sign(g) : (Math.abs(g) < 0.025 ? 0 : SLOPE.shown);
-  const el = $('slope'); if (!el) return;
-  SLOPE.shown = want; el.style.display = want ? 'flex' : 'none';
-  if (want) { el.classList.toggle('down', want < 0); $('slopeVal').textContent = Math.round(Math.abs(g) * 100) + '%'; $('slopeTxt').textContent = want > 0 ? 'Uphill' : 'Downhill'; }
+  const want = Math.abs(g) >= 0.04 ? Math.sign(g) : (Math.abs(g) < 0.025 ? 0 : (SLOPE.gps?.k || 0));
+  SLOPE.gps = want ? { k: want, g: Math.abs(g) } : null;               // shown by showSlope when the map's heights are missing
 }
 function onFix(p) {
   const pos = [p.coords.longitude, p.coords.latitude];
@@ -2243,7 +2282,7 @@ function updateMyRoad() {
     }
     return pts;
   };
-  const ahead = walk(best, fwd, 600), back = walk(best, !fwd, 500);
+  const ahead = walk(best, fwd, 1000), back = walk(best, !fwd, 30);
   let ll = back.reverse().concat(ahead).map(([x, y]) => [o[0] + x / kx, o[1] + y / ky]);
   // the dashes are counted from where the line starts: keep the same start while it is still on our road, so they stay put
   const k = MYROAD.start ? ll.findIndex(q => dist(q, MYROAD.start) < 1.5) : -1;
@@ -2254,6 +2293,192 @@ function updateMyRoad() {
   map.getSource('xa-myroad').setData(MYROAD.fc);
 }
 setInterval(() => { if (map.isStyleLoaded()) { loadRoads(car.pos); updateMyRoad(); } }, 600);
+// ================= The way ahead: slopes from free height data, speed cameras and speed bumps from OpenStreetMap =================
+// the way ahead as points every `step` m (a: metres from the car, minus = behind): the route when navigating, else your own road
+function wayAhead(step = 20, back = 100, ahead = 900) {
+  const out = [];
+  if (nav.route) {
+    for (let a = -back; a <= ahead; a += step) { const d = nav.traveled + a; if (d < 0 || d > nav.route.total) continue; out.push({ p: pointAt(d).pos, a }); }
+    return out;
+  }
+  const f = MYROAD.fc.features[0]; if (!f) return out;
+  const c = f.geometry.coordinates, kx = Math.cos(rad(car.pos[1])) * 111320, ky = 110540, cum = [0];
+  for (let i = 1; i < c.length; i++) cum.push(cum[i - 1] + dist(c[i - 1], c[i]));
+  let bd = Infinity, at = 0;                                             // where the car is along the line
+  for (let i = 1; i < c.length; i++) {
+    const ax = (c[i - 1][0] - car.pos[0]) * kx, ay = (c[i - 1][1] - car.pos[1]) * ky, bx = (c[i][0] - car.pos[0]) * kx, by = (c[i][1] - car.pos[1]) * ky;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)), d = Math.hypot(ax + dx * t, ay + dy * t);
+    if (d < bd) { bd = d; at = cum[i - 1] + (cum[i] - cum[i - 1]) * t; }
+  }
+  if (bd > 25) return out;
+  const end = cum[cum.length - 1]; let j = 1;
+  for (let a = -back; a <= ahead; a += step) {
+    const d = at + a; if (d < 0) continue; if (d > end) break;
+    while (j < c.length - 1 && cum[j] < d) j++;
+    const t = (d - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1);
+    out.push({ p: [c[j - 1][0] + (c[j][0] - c[j - 1][0]) * t, c[j - 1][1] + (c[j][1] - c[j - 1][1]) * t], a });
+  }
+  return out;
+}
+// ---- ground height: free Terrarium tiles (SRTM, ~30 m detail), zoom 12 = one ~8 km tile, decoded once and kept (last 16) ----
+const DEM = { z: 12, tiles: new Map(), busy: new Set(), bad: new Map(), ok: 0 };
+function demTile(x, y) {
+  const k = x + '/' + y, t = DEM.tiles.get(k);
+  if (t) return t;
+  if (document.readyState !== 'complete') return null;              // never hold up the page's own loading
+  if (DEM.busy.has(k) || DEM.busy.size >= 3 || Date.now() - (DEM.bad.get(k) || 0) < 60000) return null;
+  DEM.busy.add(k);
+  const im = new Image(); im.crossOrigin = 'anonymous';
+  im.onload = () => {
+    try {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+      const g = cv.getContext('2d'); g.drawImage(im, 0, 0);
+      const px = g.getImageData(0, 0, 256, 256).data, h = new Float32Array(65536);
+      for (let i = 0; i < 65536; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+      DEM.tiles.set(k, h); DEM.ok = Date.now();
+      while (DEM.tiles.size > 16) DEM.tiles.delete(DEM.tiles.keys().next().value);
+    } catch (e) { DEM.bad.set(k, Date.now()); }
+    DEM.busy.delete(k);
+  };
+  im.onerror = () => { DEM.busy.delete(k); DEM.bad.set(k, Date.now()); };
+  im.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${DEM.z}/${x}/${y}.png`;
+  return null;
+}
+function demAt(p) {                                                      // metres above sea, or null while the tile loads
+  const n = 256 * (1 << DEM.z), s = Math.sin(rad(p[1]));
+  const X = (p[0] + 180) / 360 * n - 0.5, Y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n - 0.5;
+  const x0 = Math.floor(X), y0 = Math.floor(Y), fx = X - x0, fy = Y - y0;
+  const px = (x, y) => { const t = demTile(x >> 8, y >> 8); return t ? t[(y & 255) * 256 + (x & 255)] : null; };
+  const a = px(x0, y0), b = px(x0 + 1, y0), c = px(x0, y0 + 1), d = px(x0 + 1, y0 + 1);
+  if (a == null || b == null || c == null || d == null) return null;
+  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+}
+// ---- slopes on the road ahead (from the height data): how steep it is here, and a warning before a steep stretch starts ----
+const SLOPEW = { now: 0, next: null, live: 0 };
+function slopeAhead(pts) {
+  let h = pts.map(q => demAt(q.p)), cut = h.indexOf(null);
+  if (cut >= 0) h = h.slice(0, cut);
+  if (h.length < 12) return false;
+  const P = pts.slice(0, h.length), N = h.length, med = [], sm = [];
+  for (let i = 0; i < N; i++) { const w = h.slice(Math.max(0, i - 2), i + 3).sort((u, v) => u - v); med.push(w[w.length >> 1]); }   // a bridge or a cliff pixel is no hill
+  for (let i = 0; i < N; i++) { let s = 0, k = 0; for (let j = Math.max(0, i - 1); j <= Math.min(N - 1, i + 1); j++) { s += med[j]; k++; } sm.push(s / k); }
+  const g = sm.map((_, i) => { const a = Math.max(0, i - 3), b = Math.min(N - 1, i + 3); return b > a ? (sm[b] - sm[a]) / (P[b].a - P[a].a) : 0; });   // over ~120 m
+  const kind = g.map(v => v >= 0.05 ? 1 : v <= -0.05 ? -1 : 0), runs = [];
+  for (let i = 0; i < N;) { let j = i; while (j < N && kind[j] === kind[i]) j++; if (kind[i] && P[j - 1].a - P[i].a >= 80) runs.push({ k: kind[i], i, j: j - 1, g: Math.max(...g.slice(i, j).map(Math.abs)) }); i = j; }
+  const c = P.findIndex(q => q.a >= 0);
+  SLOPEW.now = c >= 0 ? g[c] : 0;
+  const nx = runs.find(r => P[r.i].a > 40 && P[r.i].a <= 600 && P[r.j].a - P[r.i].a >= 120 && r.g >= 0.06);
+  SLOPEW.next = nx ? { k: nx.k, g: nx.g, m: P[nx.i].a } : null;
+  SLOPEW.live = Date.now();
+  return true;
+}
+function clearSlope() { SLOPEW.next = null; SLOPEW.now = 0; }
+// the slope row: the map's heights when they are there (steady), else the GPS height (slopeFix)
+function showSlope() {
+  const row = $('aSlope'); if (!row) return;
+  const moving = nav.sim || Math.max(gps.speed || 0, gps.moving || 0) > 4, dem = Date.now() - SLOPEW.live < 5000;
+  let k = 0, g = 0, txt = '';
+  if (moving && dem) {
+    const n = SLOPEW.now;
+    if (Math.abs(n) >= 0.04 || (SLOPE.shown && Math.abs(n) >= 0.025 && Math.sign(n) === SLOPE.shown)) { k = Math.sign(n); g = Math.abs(n); }
+    else if (SLOPEW.next) { k = SLOPEW.next.k; g = SLOPEW.next.g; txt = 'in ' + Math.round(SLOPEW.next.m / 50) * 50 + ' m'; }
+  } else if (moving && SLOPE.gps) { k = SLOPE.gps.k; g = SLOPE.gps.g; }
+  SLOPE.shown = k; row.style.display = k ? '' : 'none';
+  if (k) { row.classList.toggle('down', k < 0); $('aSlopeT').textContent = k > 0 ? 'Uphill' : 'Downhill'; $('aSlopeS').textContent = txt; $('aSlopeV').textContent = Math.round(g * 100) + '%'; }
+  aheadCard();
+}
+function aheadCard() { const c = $('ahead'); if (c) c.style.display = [...c.children].some(r => r.style.display !== 'none') ? '' : 'none'; }
+// ---- speed cameras and speed bumps (سرعت‌گیر): all of Iran from OpenStreetMap, packed in the app (tools/make_hazards.py),
+// so no server is needed on the road. Kept in ~2 km squares; the ones within ~4 km of the car are checked each second ----
+const HAZ = { list: [], at: null, grid: null, loading: false, cam: null, bump: null, said: new Set(), key: '', fc: { type: 'FeatureCollection', features: [] } };
+// 3D on the map for the ones on your way: a bump is a low yellow-and-black striped hump across the road,
+// a camera is a grey pole at the right side of the road with a dark camera box and a red band on top
+function haz3d(found) {
+  const key = found.map(h => h.id).join(','); if (key === HAZ.key) return; HAZ.key = key;
+  const box = (c, br, along, across, b, h, col) => { const f = offsetPos(c, br, along / 2), k = offsetPos(c, br, -along / 2);
+    return { type: 'Feature', properties: { c: col, b, h }, geometry: { type: 'Polygon', coordinates: [[offsetPos(f, br - 90, across / 2), offsetPos(f, br + 90, across / 2), offsetPos(k, br + 90, across / 2), offsetPos(k, br - 90, across / 2), offsetPos(f, br - 90, across / 2)]] } }; };
+  const feats = [];
+  for (const h of found) {
+    if (!h.cam) {
+      // a rounded hump: five slices along the road rising to the middle, in yellow / black stripes across it
+      const prof = [[-1.2, 0.12], [-0.6, 0.27], [0, 0.36], [0.6, 0.27], [1.2, 0.12]];
+      for (let i = 0; i < 8; i++) for (const [along, hh] of prof)
+        feats.push(box(offsetPos(offsetPos(h.q, h.br + 90, (i - 3.5) * 0.95), h.br, along), h.br, 0.62, 0.95, 0, hh, i % 2 ? '#1f2937' : '#facc15'));
+      // its sign ~25 m before, at the right side: a pole and a yellow plate facing you
+      const sg = offsetPos(offsetPos(h.q, h.br, -25), h.br + 90, 5.5);
+      feats.push(box(sg, h.br, 0.12, 0.12, 0, 2.6, '#9ca3af'));
+      feats.push(box(sg, h.br, 0.06, 1.0, 1.9, 2.9, '#facc15'));
+      feats.push(box(offsetPos(sg, h.br, 0.04), h.br, 0.02, 0.5, 2.15, 2.55, '#1f2937'));
+      continue;
+    }
+    const at = offsetPos(h.q, h.br + 90, 5.5);
+    feats.push(box(at, h.br, 0.35, 0.35, 0, 5.2, '#9ca3af'));
+    feats.push(box(offsetPos(at, h.br - 90, 0.5), h.br, 0.9, 1.4, 4.6, 5.5, '#1f2937'));
+    feats.push(box(offsetPos(at, h.br - 90, 0.5), h.br, 0.95, 1.45, 5.5, 5.8, '#ef4444'));
+  }
+  HAZ.fc = { type: 'FeatureCollection', features: feats }; map.getSource('xa-haz')?.setData(HAZ.fc);
+}
+const HCELL = 0.02;
+async function loadHazards() {
+  if (!HAZ.grid) {
+    if (HAZ.loading) return; HAZ.loading = true;
+    try {
+      const j = await (await fetch('data/hazards.json')).json(), g = new Map();
+      const put = (x, y, cam, max) => { const k = Math.floor(x / 1e5 / HCELL) + ',' + Math.floor(y / 1e5 / HCELL); let c = g.get(k); if (!c) g.set(k, c = []); c.push({ id: x + ':' + y, p: [x / 1e5, y / 1e5], cam, max }); };
+      j.c.forEach(([x, y, m]) => put(x, y, true, m || null)); j.b.forEach(([x, y]) => put(x, y, false, null));
+      HAZ.grid = g;
+    } catch (e) { setTimeout(() => { HAZ.loading = false; }, 30000); return; }
+  }
+  if (HAZ.at && dist(HAZ.at, car.pos) < 1000) return;
+  HAZ.at = car.pos.slice(); const cx = Math.floor(car.pos[0] / HCELL), cy = Math.floor(car.pos[1] / HCELL), list = [];
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) { const c = HAZ.grid.get((cx + dx) + ',' + (cy + dy)); if (c) list.push(...c); }
+  HAZ.list = list;
+}
+function hazardsAhead(pts) {
+  const found = [];
+  if (pts.length > 2 && HAZ.list.length) {
+    const kx = Math.cos(rad(car.pos[1])) * 111320, ky = 110540, last = pts[pts.length - 1].a;
+    for (const h of HAZ.list) {
+      if (Math.abs(h.p[0] - car.pos[0]) * kx > last + 200 || Math.abs(h.p[1] - car.pos[1]) * ky > last + 200) continue;
+      let bd = 8, m = null, br = 0, q = null;                             // on our way: within ~8 m (not the other side of a dual road)
+      for (let i = 1; i < pts.length; i++) {
+        const A = pts[i - 1], B = pts[i], ax = (A.p[0] - h.p[0]) * kx, ay = (A.p[1] - h.p[1]) * ky, dx = (B.p[0] - A.p[0]) * kx, dy = (B.p[1] - A.p[1]) * ky;
+        const L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)), d = Math.hypot(ax + dx * t, ay + dy * t);
+        if (d < bd) { bd = d; m = A.a + (B.a - A.a) * t; br = bearingOf(A.p, B.p); q = [A.p[0] + (B.p[0] - A.p[0]) * t, A.p[1] + (B.p[1] - A.p[1]) * t]; }
+      }
+      if (m != null && m > -10) found.push({ ...h, m, br, q });   // q: the spot on our road
+    }
+  }
+  haz3d(found);
+  const moving = nav.sim || Math.max(gps.speed || 0, gps.moving || 0) > 2, near = (cam, R) => moving ? found.filter(h => h.cam === cam && h.m > 0 && h.m <= R).sort((a, b) => a.m - b.m)[0] : null;
+  HAZ.cam = near(true, 600); HAZ.bump = near(false, 250);
+  const row = (id, h, R) => {
+    const el = $(id); if (!el) return; el.style.display = h ? '' : 'none'; if (!h) return;
+    $(id + 'D').textContent = h.m < 30 ? 'now' : Math.round(h.m / 10) * 10 + ' m';
+    $(id + 'B').style.width = Math.max(4, 100 * (1 - h.m / R)) + '%';
+  };
+  row('aCam', HAZ.cam, 600); row('aBump', HAZ.bump, 250);
+  // spoken once for each one: the camera ~10 s ahead (at least 150 m), the bump ~6 s ahead (at least 60 m)
+  const v = Math.max(gps.speed || 0, nav.sim ? 12 : 0);
+  if (HAZ.cam && HAZ.cam.m < Math.max(150, v * 10) && !HAZ.said.has(HAZ.cam.id)) { HAZ.said.add(HAZ.cam.id); say(['camera']); }
+  else if (HAZ.bump && HAZ.bump.m < Math.max(60, v * 6) && !HAZ.said.has(HAZ.bump.id)) { HAZ.said.add(HAZ.bump.id); say(['bump']); }
+  if (HAZ.said.size > 200) HAZ.said = new Set([...HAZ.said].slice(-50));
+  if (HAZ.cam) {
+    $('aCamV').textContent = HAZ.cam.max || ''; $('aCamV').style.display = HAZ.cam.max ? '' : 'none';
+    $('aCam').classList.toggle('over', !!HAZ.cam.max && (gps.speed || 0) * 3.6 > HAZ.cam.max + 2);
+  }
+  aheadCard();
+}
+function aheadTick() {
+  if (!map.isStyleLoaded()) return;
+  loadHazards();
+  const pts = wayAhead();
+  if (pts.length < 2) { clearSlope(); hazardsAhead([]); showSlope(); return; }
+  if (!slopeAhead(pts) && Date.now() - SLOPEW.live > 5000) clearSlope();
+  hazardsAhead(pts); showSlope();
+}
+setInterval(aheadTick, 1000);
+window.__xaAhead = { DEM, SLOPEW, HAZ, wayAhead, demAt, hazardsAhead };
 function onFixError(e) {
   window.ld?.('gps', e.code === 1 ? 'bad' : 'wait', 'GPS', e.code === 1 ? 'location permission not given' : 'waiting for satellites…');
   $('gpsDot').classList.remove('ok');
@@ -2512,7 +2737,7 @@ function classLimit() {
   return best;
 }
 // OpenStreetMap questions: the main Overpass server, else a mirror; the one that answered last is asked first next time
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const OVERPASS = ['https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter'];
 async function overpass(q, ms) {
   for (let i = 0; i < OVERPASS.length; i++) {
     const u = OVERPASS[0];
